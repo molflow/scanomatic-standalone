@@ -9,11 +9,8 @@ RUN rm -f /etc/apt/sources.list.d/yarn.list \
         curl \
         ca-certificates \
         gnupg \
-        xvfb \
         chromium \
-        chromium-driver \
         chromium-sandbox \
-        firefox-esr \
         libsane1 \
         sane-utils \
         libsane-common \
@@ -21,8 +18,6 @@ RUN rm -f /etc/apt/sources.list.d/yarn.list \
         net-tools \
         iputils-ping \
         nmap \
-        docker.io \
-        docker-compose \
     && rm -rf /var/lib/apt/lists/*
 
 RUN curl -fsSL https://deb.nodesource.com/setup_22.x | bash - \
@@ -30,7 +25,9 @@ RUN curl -fsSL https://deb.nodesource.com/setup_22.x | bash - \
     && apt-get install -y --no-install-recommends nodejs \
     && rm -rf /var/lib/apt/lists/*
 
-RUN pip install --no-cache-dir uv tox-uv
+RUN pip install --no-cache-dir uv \
+    && install -d -o vscode -g vscode \
+        /home/vscode/.cache/uv /home/vscode/.npm /home/vscode/.local/share/scanomatic
 
 # Mirror scanner hints from runtime Docker image.
 RUN echo "usb 0x4b8 0x12c" >> /etc/sane.d/epson2.conf \

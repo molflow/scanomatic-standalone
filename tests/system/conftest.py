@@ -1,8 +1,9 @@
 from pathlib import Path
 
 import pytest
-import requests
 from selenium import webdriver
+
+from tests.system.http import wait_for_json
 
 
 @pytest.fixture(scope='session')
@@ -14,28 +15,23 @@ def docker_compose_file(pytestconfig):
 
 
 @pytest.fixture(scope='session')
-def scanomatic(docker_ip, docker_services):
-    def is_responsive(url: str) -> bool:
-        try:
-            response = requests.get(url)
-            response.raise_for_status()
-        except requests.RequestException:
-            return False
-        else:
-            return True
-
-    url = 'http://{}:{}'.format(
-        docker_ip,
-        docker_services.port_for('scanomatic', 5000),
-    )
-    docker_services.wait_until_responsive(
-        timeout=30, pause=0.1,
-        check=lambda: (
-            is_responsive(url + '/fixtures')
-            and is_responsive(url + '/api/status/server')
-        ),
+def scanomatic(docker_services):
+    url = f'http://127.0.0.1:{docker_services.port_for("scanomatic", 5000)}'
+    wait_for_json(
+        url + '/api/status/server',
+        lambda status: 'QueueLength' in status
+        and status.get('ServerUpTime') not in (None, '', 'Not Running'),
+        timeout=45,
     )
     return url
+
+
+@pytest.fixture(scope='session')
+def archived_scan(pytestconfig):
+    return (
+        pytestconfig.rootpath / 'tests' / 'integration' / 'fixtures' / 'proj1'
+        / 'proj1_0215_258418.2895.tiff'
+    )
 
 
 @pytest.fixture(
@@ -46,4 +42,4 @@ def scanomatic(docker_ip, docker_services):
 def browser(request):
     driver = request.param()
     yield driver
-    driver.close()
+    driver.quit()

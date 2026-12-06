@@ -1,38 +1,23 @@
 {
   "name": "scanomatic-dev",
-  "build": {
-    "dockerfile": "Dockerfile",
-    "context": ".."
-  },
-  "workspaceFolder": "/workspaces/${localWorkspaceFolderBasename}",
-  "workspaceMount": "source=${localWorkspaceFolder},target=/workspaces/${localWorkspaceFolderBasename},type=bind",
-  "containerUser": "vscode",
+  "dockerComposeFile": ["compose.yml", "compose.workspace.yml"],
+  "service": "workspace",
+  "workspaceFolder": "${localWorkspaceFolder}",
   "remoteUser": "vscode",
   "updateRemoteUserUID": true,
-  "runArgs": [
-    "--init"
-  ],
-  "mounts": [
-    "source=/home/joakim/work/scanomatic/.git,target=/home/joakim/work/scanomatic/.git,type=bind",
-    "source=/var/run/docker.sock,target=/var/run/docker.sock,type=bind",
-    "source=scanomatic-uv-cache,target=/home/vscode/.cache/uv,type=volume",
-    "source=scanomatic-pip-cache,target=/home/vscode/.cache/pip,type=volume",
-    "source=scanomatic-npm-cache,target=/home/vscode/.npm,type=volume"
-  ],
-  "containerEnv": {
-    "DISPLAY": ":99",
-    "CHROME_BIN": "/usr/bin/chromium",
-    "SCANOMATIC_DATA": "/workspaces/${localWorkspaceFolderBasename}/.scan-o-matic"
+  "remoteEnv": {
+    "SCANOMATIC_DATA": "${localWorkspaceFolder}/.scanomatic-dev/settings"
   },
   "forwardPorts": [5000],
-  "onCreateCommand": "bash .devcontainer/fix-docker-socket-perms.sh",
-  "postStartCommand": "bash .devcontainer/fix-docker-socket-perms.sh",
-  "postCreateCommand": "bash .devcontainer/post-create.sh",
+  "initializeCommand": ["bash", "${localWorkspaceFolder}/.devcontainer/prepare-workspace.sh", "${localWorkspaceFolder}"],
+  "postCreateCommand": ["bash", "tools/dev.sh", "setup"],
+  "waitFor": "postCreateCommand",
   "customizations": {
     "vscode": {
       "settings": {
-        "python.defaultInterpreterPath": "${workspaceFolder}/.venv/bin/python",
-        "python.testing.pytestEnabled": true
+        "python.defaultInterpreterPath": "/home/vscode/.local/share/scanomatic/.venv/bin/python",
+        "python.testing.pytestEnabled": true,
+        "python.testing.pytestArgs": ["tests/unit", "tests/integration"]
       },
       "extensions": [
         "ms-python.python",

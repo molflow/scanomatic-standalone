@@ -49,6 +49,40 @@ def test_app(app, rpc_client):
     return test_app
 
 
+@pytest.mark.parametrize(('job_id', 'status'), [
+    ('queued-scan', HTTPStatus.OK),
+    (False, HTTPStatus.BAD_REQUEST),
+])
+def test_experiment_forwards_scanner_assignment(test_app, tmp_path, monkeypatch, job_id, status):
+    config = Config()
+    monkeypatch.setattr(config.paths, 'projects_root', str(tmp_path))
+    monkeypatch.setattr(config, 'get_scanner_name', lambda scanner: 'Scanner 1')
+    test_app.rpc_client.create_scanning_job.return_value = job_id
+
+    response = test_app.post_json('/api/project/experiment', {
+        'project_path': 'root/new_experiment',
+        'number_of_scans': 3,
+        'time_between_scans': 15,
+        'description': 'Test project',
+        'plate_descriptions': ['Test plate'],
+        'pinning_formats': [[8, 12]],
+        'scanner': 1,
+        'cell_count_calibration_id': 'default',
+    })
+
+    assert response.status_code == status, response.get_json()
+    job = test_app.rpc_client.create_scanning_job.call_args.args[0]
+    assert job['directory_containing_project'] == str(tmp_path)
+    assert job['project_name'] == 'new_experiment'
+    assert job['scanner'] == 1
+    assert job['number_of_scans'] == 3
+    assert job['pinning_formats'] == ((8, 12),)
+    if job_id:
+        assert response.get_json() == {'name': 'new_experiment'}
+    else:
+        assert 'Job refused' in response.get_json()['reason']
+
+
 class TestFeatureExtractEndpoint:
     route = '/api/project/feature_extract'
 

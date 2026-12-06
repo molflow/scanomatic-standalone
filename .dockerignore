@@ -1,4 +1,16 @@
+.git
+.venv
 .tox
+.env
+.env.*
+.scan-o-matic
+.scanomatic-dev
+somprojects
+.devcontainer/compose.workspace.yml
+data/config/rpc.admin
+data/config/mac_address.config
+scanomatic/ui_server_data/js/somlib
+scanomatic/ui_server_data/coverage
 **/tests
 **/__pycache__
 .mypy_cache

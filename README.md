@@ -2,82 +2,98 @@
 
 This project contains the code for the massive microbial phenotyping platform Scan-o-matic.
 
-Scan-o-matic was published in [G3 September 2016](http://g3journal.org/content/6/9/3003.full).
+Scan-o-matic was published in [G3 in September 2016](https://doi.org/10.1534/g3.116.032342).
 
-Please refer to the general [Scan-o-Matic Wiki](https://github.com/Scan-o-Matic/scanomatic/wiki) for further instructions, though setup and starting should be as described below.
+See the [upstream Scan-o-Matic wiki](https://github.com/Scan-o-Matic/scanomatic/wiki) for background and usage. Follow the setup instructions below for this repository.
 
 ## Setting up and running
 
-1. Clone this library `git@github.com:Scan-o-Matic/scanomatic-standalone.git`
-2. And change directory: `cd scanomatic-standalone`
-3. Build the image `docker-compose build`
-4. Create an environment-file or export the `SOM_PROJECTS_ROOT` and `SOM_SETTINGS` variables. Each pointing to a location where you wish to store your projects and settings respectively. See https://docs.docker.com/compose/environment-variables/#the-env-file for specifying them in an env-file, else include them in e.g. your `.bashrc`. Neither path should point to directories inside the local copy of the git-repository.
-5. Run `docker-compose up -d`. Omit the `-d` if you don't wish to run it in the background.
-6. In your browser navigate to `http://localhost:5000`
+The scanner deployment runs the web UI and local backend in one Compose container on a Linux host with scanner access through `/dev/bus/usb`. For development with archived data, see the [developer quick start](#quick-start) or [system tests](#system-tests).
 
-### Setting up with prebuilt images (GHCR)
+### Build from this checkout
 
-If you don't want to build locally, you can run Scan-o-Matic directly from prebuilt container images published to GitHub Container Registry (GHCR).
+```bash
+git clone https://github.com/molflow/scanomatic-standalone.git
+cd scanomatic-standalone
+docker compose up --build -d
+```
 
-Image repository:
+Open `http://localhost:5000` on the Docker host. Omit `-d` to run in the foreground.
 
-`ghcr.io/molflow/scanomatic-standalone`
+### Settings and project data
 
-Tag recommendations:
+Both Compose setups bind `./.scan-o-matic` for settings and `./somprojects` for project data by default. To use persistent directories elsewhere on the host, set `SOM_SETTINGS` and `SOM_PROJECTS_ROOT` in a [Compose `.env` file](https://docs.docker.com/compose/how-tos/environment-variables/variable-interpolation/) alongside the Compose file, or export them before starting Compose. For example, on a host where these directories are available, use the following values.
 
-1. Use `latest` for the newest stable release.
-2. Use a pinned version tag (for example `3.0.1` or `v3.0.1`) for reproducible deployments.
-3. Avoid prerelease tags in production unless you explicitly want release candidates.
+```dotenv
+SOM_SETTINGS=/srv/scanomatic/settings
+SOM_PROJECTS_ROOT=/srv/scanomatic/projects
+```
 
-#### Example compose.yml
+Compose mounts the project directory at `/somprojects` inside the container. When reusing an existing settings directory, its saved `paths.projects_root` must also be `/somprojects`. Keep native developer settings in their dedicated `.scanomatic-dev` directory.
+
+### Run a published image
+
+On the scanner host, save this example as `compose.yml`. The fixed image tag selects a specific release.
 
 ```yaml
 services:
   scanomatic:
-    image: ghcr.io/molflow/scanomatic-standalone:latest
+    image: ghcr.io/molflow/scanomatic-standalone:3.1.2
     privileged: true
     ports:
       - "5000:5000"
     environment:
       - LOGGING_LEVEL=20
     volumes:
-      - ${SOM_SETTINGS:-/tmp/.scan-o-matic}:/root/.scan-o-matic
-      - ${SOM_PROJECTS_ROOT:-/tmp/SoM}:/somprojects
+      - ${SOM_SETTINGS:-./.scan-o-matic}:/root/.scan-o-matic
+      - ${SOM_PROJECTS_ROOT:-./somprojects}:/somprojects
       - /dev/bus/usb:/dev/bus/usb
 ```
 
-Then run:
-
-1. Create an env-file (or export env vars) for `SOM_SETTINGS` and `SOM_PROJECTS_ROOT`.
-2. Start with `docker compose up -d`.
-3. Open `http://localhost:5000` in your browser.
+Run `docker compose up -d` from the directory containing `compose.yml` and open `http://localhost:5000` on the Docker host.
 
 ### Reporting issues
 
-If you have a problem please create and issue here on the git repository.
-If it relates to a specific project please include the relevant log-files for that project.
-There are also a set of files that probably is relevant: `.project.settings`, `.project.compilation`, `.project.compilation.instructions`, `.scan.instructions`, `.analysis.instructions`...
-Please also include the server and ui-server log files (those will be localized to a hidden folder called `.scan-o-matic/logs` in your users directory).
+Open an issue with the application version and relevant logs. The backend and UI logs are `logs/server.log` and `logs/ui_server.log` under the settings directory. For Compose, that directory is `SOM_SETTINGS` or `./.scan-o-matic` by default. For the developer launcher, it is `.scanomatic-dev/settings`.
 
-Do however please note, that if you are doing something super secret, the files will contain some information on what you are doing and it may be needed that you go through them before uploading them publically.
-In this case, only redact the sensitive information, but keep general systematic parts of these lines as intact as possible.
+For project-specific issues, include the project logs and relevant instructions or compilation files, such as `.scan.instructions`, `.project.compilation.instructions`, or `.project.compilation`. Redact credentials and sensitive project details before attaching files.
 
 ## Developers
 
-This section contains information relevant to those contributing to the source-code.
+### Quick start
+
+For native development on Linux or WSL, install Python 3.13, Node.js 22, and uv, then run these commands from the checkout.
+
+```bash
+bash tools/dev.sh setup
+bash tools/dev.sh run
+```
+
+For VS Code on Linux, macOS, or WSL, open a regular clone or linked Git worktree and choose **Dev Containers: Reopen in Container**. Choose **Dev Containers: Rebuild Container** to update an existing Dev Container. The host Docker Compose plugin starts the editor container and VS Code runs the same setup command during creation. Run `bash tools/dev.sh run` in the container terminal. VS Code forwards port 5000.
+
+Open `http://localhost:5000`. In a second terminal, `npm run dev` rebuilds the frontend after edits. Refresh the browser to see the new assets. Rerun `bash tools/dev.sh setup` when the dependency lockfiles change.
+
+Developer settings and projects live in `.scanomatic-dev/settings` and `.scanomatic-dev/projects`. Setup fills in missing defaults and preserves existing settings. New developer settings start with scanner hardware disabled. For concurrent native sessions, choose different web ports with `bash tools/dev.sh run --port 5001` and different RPC ports in each checkout's `.scanomatic-dev/settings/config/rpc.config`.
 
 ### Tests and quality assurance
 
-Scan-o-Matic has three kinds of tests: unit, integration, and system tests. In addition the Scan-o-Matic code should be lint free and pass type checking.
-Backend tests, linting and typechecking are run by `tox` while front-end tests are run with `karma` and lint with `eslint`.
+After running the developer setup, use the locked Python tools for local checks.
 
-The tox environments are `lint`, `ty`, `unit`, `integration` and `system`. Only the latter requires additional dependencies.
+```bash
+uv run --no-sync ruff check
+SCANOMATIC_DATA="$(mktemp -d)" uv run --no-sync python -m pytest tests/unit tests/integration
+```
 
-#### Tox ty type checking
+Run the frontend checks with `npm run lint` and `npm test`. The Dev Container provides Chromium. For native development, install Chrome or Chromium and set `CHROME_BIN` to its executable if Karma cannot find it.
 
-Currently this is not required as the code is still riddled with type errors, however there's a `typecheck-changed.sh` that filters out errors only in files changed in the branch. It should be used to guarantee that no new errors are introduced and it is encouraged to clean up unrelated errors in the files touched.
+#### Type checking
+
+Run `uv run --no-sync ty check scanomatic tests` for a local check. The check reports existing diagnostics. The pull request workflow rejects increases in the diagnostic count relative to the base commit.
 
 #### System tests
 
-System tests require `firefox`, `geckodriver`, `google-chrome` and `chromedriver` to be installed on host system.
-After that it run with `tox -e system`.
+Run the system suite from the checkout on the Docker host. It requires Python 3.13, uv, Docker Compose 2.24.4 or newer, Firefox and geckodriver, and Chrome and ChromeDriver. Run `uvx --with tox-uv tox -e system` on a desktop or `xvfb-run -a uvx --with tox-uv tox -e system` on a headless Linux host with Xvfb. GitHub Actions also runs the suite on pull requests.
+
+The system test override uses disposable settings and project volumes, a dynamically assigned loopback port, and archived TIFFs. The suite exercises browser navigation and analysis submission, scanner upload validation, backend status, settings updates, and the full upload, compilation, analysis, feature extraction, and QC read path. Integration tests check numerical outputs against fixtures and confirm that queued jobs and priorities reload from disk. Unit tests cover model and API contracts, including the response when the backend is offline.
+
+For a service split, run these same system tests against the candidate Compose stack. Also validate recovery after an independent backend restart, upgrade and rollback using a copied installation, and scanner detection, power control, and capture on a Linux host with the intended hardware.

@@ -42,3 +42,6 @@ geckodriver.log
 /.*_cache
 somprojects
 .scan-o-matic
+/.scanomatic-dev/
+/.venv/
+/.devcontainer/compose.workspace.yml

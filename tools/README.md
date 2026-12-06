@@ -1,4 +1,5 @@
 # Legacy Tools
 
-This folder contains legacy tools to interact and work with scan-o-matic
-results in python and code that was used while exploring new alorithms.
+This folder contains legacy Python tools for working with Scan-o-Matic results
+and experimental analysis code. For current setup and development commands,
+see the [developer quick start](../README.md#quick-start).

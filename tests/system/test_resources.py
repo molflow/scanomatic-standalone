@@ -1,41 +1,32 @@
+from http import HTTPStatus
+
+import pytest
 import requests
 
+from tests.system.http import HTTP_TIMEOUT
 
-class TestCommonResources:
-    def test_own_js(self, scanomatic, browser):
-        for js_file in (
-            'ccc.js',
-            'som.js',
-        ):
-            r = requests.get(scanomatic + '/js/somlib/{}'.format(js_file))
-            r.raise_for_status()
-            assert r.text and len(r.text), '{} is empty'.format(js_file)
 
-    def test_images(self, scanomatic, browser):
-        for im_file in (
-            'favicon.ico',
-            'stop.png',
-            'menu.png',
-            'yeastOK.png',
-            'yeastNOK.png',
-            'scan-o-matic_3.png',
-        ):
-            r = requests.get(scanomatic + '/images/{}'.format(im_file))
-            r.raise_for_status()
-            assert r.content and len(r.content), '{} is empty'.format(im_file)
-
-    def test_css(self, scanomatic, browser):
-        for css_file in (
-            'analysis.css',
-            'ccc.css',
-            'compilation.css',
-            'experiment.css',
-            'fixtures.css',
-            'logs.css',
-            'main.css',
-            'qc_norm.css',
-            'status.css',
-        ):
-            r = requests.get(scanomatic + '/style/{}'.format(css_file))
-            r.raise_for_status()
-            assert r.text and len(r.text), '{} is empty'.format(css_file)
+@pytest.mark.parametrize(('path', 'media_type'), [
+    ('/js/somlib/ccc.js', 'javascript'),
+    ('/js/somlib/som.js', 'javascript'),
+    ('/images/favicon.ico', 'image/'),
+    ('/images/stop.png', 'image/'),
+    ('/images/menu.png', 'image/'),
+    ('/images/yeastOK.png', 'image/'),
+    ('/images/yeastNOK.png', 'image/'),
+    ('/images/scan-o-matic_3.png', 'image/'),
+    ('/style/analysis.css', 'text/css'),
+    ('/style/ccc.css', 'text/css'),
+    ('/style/compilation.css', 'text/css'),
+    ('/style/experiment.css', 'text/css'),
+    ('/style/fixtures.css', 'text/css'),
+    ('/style/logs.css', 'text/css'),
+    ('/style/main.css', 'text/css'),
+    ('/style/qc_norm.css', 'text/css'),
+    ('/style/status.css', 'text/css'),
+])
+def test_asset_is_served(scanomatic, path, media_type):
+    response = requests.get(scanomatic + path, timeout=HTTP_TIMEOUT)
+    assert response.status_code == HTTPStatus.OK
+    assert media_type in response.headers['Content-Type']
+    assert response.content
