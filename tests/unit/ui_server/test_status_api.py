@@ -16,4 +16,6 @@ def test_status_is_unavailable_when_backend_is_offline(monkeypatch, resource):
     response = app.test_client().get(f'/api/status/{resource}')
 
     assert response.status_code == HTTPStatus.SERVICE_UNAVAILABLE
-    assert response.get_json()['reason'] == 'System not ready'
+    payload = response.get_json()
+    assert isinstance(payload, dict)
+    assert payload['reason'] == 'System not ready'

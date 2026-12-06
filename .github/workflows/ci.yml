@@ -76,7 +76,7 @@ jobs:
         with:
           python-version-file: ".python-version"
 
-      - name: Lint and Types
+      - name: Run Ruff
         run: |
           uvx --with tox-uv tox -e lint
 
@@ -126,6 +126,8 @@ jobs:
       - uses: browser-actions/setup-chrome@latest
       - uses: browser-actions/setup-firefox@latest
       - uses: browser-actions/setup-geckodriver@latest
+        with:
+          token: ${{ github.token }}
       - uses: nanasess/setup-chromedriver@master
       - uses: astral-sh/setup-uv@v7
 
