@@ -58,7 +58,7 @@ def add_routes(app: Flask) -> None:
 
     @app.route("/wiki")
     def _wiki() -> WerkzeugResponse:
-        return redirect("https://github.com/local-minimum/scanomatic/wiki")
+        return redirect("https://github.com/Scan-o-Matic/scanomatic/wiki")
 
     @app.route("/feature_extract", methods=['get'])
     def _feature_extract() -> Response:

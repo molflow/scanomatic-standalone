@@ -1,6 +1,6 @@
-# Scan-o-matic (program) and scanomatic (python module)
+# Scan-o-Matic Standalone
 
-This project contains the code for the massive microbial phenotyping platform Scan-o-matic.
+Scan-o-Matic Standalone converts a series of scanner images into per-colony growth curves, phenotypes and quality-control results. The `scanomatic` Python package contains the web UI and the backend that runs the analysis jobs.
 
 Scan-o-matic was published in [G3 in September 2016](https://doi.org/10.1534/g3.116.032342).
 
@@ -33,7 +33,7 @@ Compose mounts the project directory at `/somprojects` inside the container. Whe
 
 ### Run a published image
 
-On the scanner host, save this example as `compose.yml`. The fixed image tag selects a specific release.
+On the scanner host, save this example as `compose.yml` to run the published 3.1.2 image. To try 3.2.0 before publication, run `docker compose up --build -d` from this checkout. Once the 3.2.0 image is published, change the image tag below to `3.2.0`.
 
 ```yaml
 services:
@@ -54,26 +54,32 @@ Run `docker compose up -d` from the directory containing `compose.yml` and open 
 
 ### Reporting issues
 
-Open an issue with the application version and relevant logs. The backend and UI logs are `logs/server.log` and `logs/ui_server.log` under the settings directory. For Compose, that directory is `SOM_SETTINGS` or `./.scan-o-matic` by default. For the developer launcher, it is `.scanomatic-dev/settings`.
+Report bugs shared with the upstream application on the [upstream standalone issue tracker](https://github.com/Scan-o-Matic/scanomatic-standalone/issues). For a problem with a change under review in this fork, use the relevant [pull request](https://github.com/molflow/scanomatic-standalone/pulls). Include the version or commit, how you launched the application, and the steps that reproduce the problem.
+
+The backend and UI logs are `logs/server.log` and `logs/ui_server.log` under the settings directory. For Compose, that directory is `SOM_SETTINGS` or `./.scan-o-matic` by default. For the developer launcher, it is `.scanomatic-dev/settings`.
 
 For project-specific issues, include the project logs and relevant instructions or compilation files, such as `.scan.instructions`, `.project.compilation.instructions`, or `.project.compilation`. Redact credentials and sensitive project details before attaching files.
 
 ## Developers
 
+Use the [repository guide](AGENTS.md) to trace a scan from upload to QC or find the code for a particular change. The [test guide](tests/AGENTS.md) maps those changes to focused checks.
+
 ### Quick start
 
-For native development on Linux or WSL, install Python 3.13, Node.js 22, and uv, then run these commands from the checkout.
+**Native Linux or WSL.** Install Python 3.13, Node.js 22 and uv, then run these commands from the checkout.
 
 ```bash
 bash tools/dev.sh setup
 bash tools/dev.sh run
 ```
 
-For VS Code on Linux, macOS, or WSL, open a regular clone or linked Git worktree and choose **Dev Containers: Reopen in Container**. Choose **Dev Containers: Rebuild Container** to update an existing Dev Container. The host Docker Compose plugin starts the editor container and VS Code runs the same setup command during creation. Run `bash tools/dev.sh run` in the container terminal. VS Code forwards port 5000.
+**VS Code Dev Container.** Start Docker with its Compose plugin and install the VS Code Dev Containers extension. Open the clone or linked worktree in VS Code. On Windows, open it in a WSL window. Choose **Dev Containers: Reopen in Container**. VS Code runs setup during creation and selects the container's Python interpreter. In the container terminal, run `bash tools/dev.sh run`. VS Code forwards port 5000. Choose **Dev Containers: Rebuild Container** after changes to the container image or configuration.
 
 Open `http://localhost:5000`. In a second terminal, `npm run dev` rebuilds the frontend after edits. Refresh the browser to see the new assets. Rerun `bash tools/dev.sh setup` when the dependency lockfiles change.
 
-Developer settings and projects live in `.scanomatic-dev/settings` and `.scanomatic-dev/projects`. Setup fills in missing defaults and preserves existing settings. New developer settings start with scanner hardware disabled. For concurrent native sessions, choose different web ports with `bash tools/dev.sh run --port 5001` and different RPC ports in each checkout's `.scanomatic-dev/settings/config/rpc.config`.
+Developer settings and projects live in `.scanomatic-dev/settings` and `.scanomatic-dev/projects`. New settings disable scanner hardware. Setup writes the absolute project directory to `paths.projects_root` in `.scanomatic-dev/settings/config/main.config` and preserves that file on later runs. If you move a configured checkout, update the saved path before starting it again.
+
+For concurrent native sessions, set a distinct `port` under `[Communication]` in the second checkout's `.scanomatic-dev/settings/config/rpc.config` before launch. The default RPC port is 12451. Then choose a different HTTP port, for example `bash tools/dev.sh run --port 5001`.
 
 ### Tests and quality assurance
 
@@ -93,6 +99,8 @@ After developer setup, run `uv run --no-sync ty check` and `uv run --no-sync ruf
 #### System tests
 
 The [Samsung archive samples](tests/integration/fixtures/samsung/) cover historical project settings, instrument fixture geometry, real scan strips and saved numerical results. The Compose suite uploads seven [portrait scans of one plate](tests/integration/fixtures/samsung/growth-series/README.md), compiles the project and checks the growth curves, growth yield and QC flags for two colonies over HTTP. A separate test checks a fixture image's grayscale measurements against the original scan's recorded values.
+
+For a quick check without Docker, the five-scan integration regression exercises feature extraction directly on two archived growth curves. [Focused test commands](tests/AGENTS.md#run-focused-checks)
 
 Run the system suite from the checkout on the Docker host. It requires Python 3.13, uv, Docker Compose 2.24.4 or newer, Firefox and geckodriver, and Chrome and ChromeDriver. Run `uvx --with tox-uv tox -e system` on a desktop or `xvfb-run -a uvx --with tox-uv tox -e system` on a headless Linux host with Xvfb. GitHub Actions also runs the suite on pull requests.
 

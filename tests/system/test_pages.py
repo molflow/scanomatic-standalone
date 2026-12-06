@@ -31,7 +31,7 @@ def test_page_is_served(scanomatic: str, path: str, content: str) -> None:
 
 @pytest.mark.parametrize(('path', 'location'), [
     ('/home', '/status'),
-    ('/wiki', 'https://github.com/local-minimum/scanomatic/wiki'),
+    ('/wiki', 'https://github.com/Scan-o-Matic/scanomatic/wiki'),
 ])
 def test_redirect(scanomatic: str, path: str, location: str) -> None:
     response = requests.get(

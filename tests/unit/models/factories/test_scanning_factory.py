@@ -1,3 +1,5 @@
+from importlib.metadata import version
+
 import pytest
 
 from scanomatic.models.factories.scanning_factory import ScanningModelFactory
@@ -11,6 +13,9 @@ def scanning_model() -> ScanningModel:
 
 
 class TestCreatingScanningModel:
+    def test_new_scan_records_installed_version(self, scanning_model: ScanningModel) -> None:
+        assert scanning_model.version == version("scanomatic-standalone")
+
     def test_creating_valid_minimal_model(self) -> None:
         model = ScanningModelFactory.create(project_name='Test')
         assert validate(model)
