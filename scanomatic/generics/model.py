@@ -1,6 +1,5 @@
-from collections.abc import Mapping, Generator
+from collections.abc import Generator, Iterable, KeysView, Mapping
 from itertools import chain
-from typing import Any
 
 
 class Model(Mapping):
@@ -8,7 +7,7 @@ class Model(Mapping):
     _RESERVED_WORDS = ('keys', 'values')
     _STR_PATTERN = "<{0} {1}={2}>"
 
-    def __init__(self):
+    def __init__(self) -> None:
         content = [attribute for attribute in self]
         if content:
             fields, _ = zip(*content)
@@ -25,12 +24,12 @@ class Model(Mapping):
 
         self._set_initialized()
 
-    def __iter__(self) -> Generator[tuple[str, Any], None, None]:
+    def __iter__(self) -> Generator[tuple[str, object], None, None]:
         for attr, value in self.__dict__.items():
             if not attr.startswith("_"):
                 yield attr, value
 
-    def __setattr__(self, attr, value) -> None:
+    def __setattr__(self, attr: str, value: object) -> None:
         if attr == Model._INITIALIZED:
             raise AttributeError(
                 "Can't directly set model to initialized state",
@@ -44,24 +43,23 @@ class Model(Mapping):
         else:
             self.__dict__[attr] = value
 
-    def __contains__(self, item) -> bool:
+    def __contains__(self, item: object) -> bool:
         return item in self.__dict__
 
-    def __getitem__(self, item):
+    def __getitem__(self, item: str) -> object:
         return getattr(self, item)
 
-    def __setitem__(self, key, value) -> None:
+    def __setitem__(self, key: str, value: object) -> None:
 
         setattr(self, key, value)
 
-    def __eq__(self, other) -> bool:
-        try:
-            _ = (e for e in other)
-        except TypeError:
+    def __eq__(self, other: object) -> bool:
+        if not isinstance(other, Iterable):
             return False
 
         for key in self.keys():
-            if key not in other or not (self[key] == other[key]):
+            get_value = getattr(other, "__getitem__", None)
+            if key not in other or not callable(get_value) or not (self[key] == get_value(key)):
                 return False
         return True
 
@@ -109,17 +107,14 @@ class Model(Mapping):
 
         return self.__dict__[Model._INITIALIZED]
 
-    def keys(self):
-        return (
-            k for k in list(self.__dict__.keys())
-            if not k.startswith("_") and k != "keys"
-        )
+    def keys(self) -> KeysView[str]:
+        return {key: None for key in self.__dict__ if not key.startswith("_") and key != "keys"}.keys()
 
 
 class UnionModel(Model):
     _MODELS_KEY = "_models"
 
-    def __init__(self, *models):
+    def __init__(self, *models: Model) -> None:
         """UnionModel unifies several models referencing orignial models data
 
         **NOTE:** Model order takes presidence when getting and setting
@@ -127,7 +122,7 @@ class UnionModel(Model):
         self._models = models
         super(UnionModel, self).__init__()
 
-    def __setattr__(self, attr, value):
+    def __setattr__(self, attr: str, value: object) -> None:
 
         if attr == Model._INITIALIZED:
             raise AttributeError(
@@ -147,36 +142,33 @@ class UnionModel(Model):
                     setattr(model, attr, value)
                     return
 
-    def __getattr__(self, item):
+    def __getattr__(self, item: str) -> object:
         for model in self.__dict__[UnionModel._MODELS_KEY]:
             if item in model:
                 return getattr(model, item)
 
         raise AttributeError("Unknown attribute {0} in {1}".format(item, self))
 
-    def __str__(self):
+    def __str__(self) -> str:
         classname = str(type(self)).split(".")[-1].rstrip("'>")
         key = "models"
         value = list(map(str, self.__dict__[UnionModel._MODELS_KEY]))
         return Model._STR_PATTERN.format(classname, key, value)
 
-    def __contains__(self, item):
+    def __contains__(self, item: object) -> bool:
         for model in self.__dict__[UnionModel._MODELS_KEY]:
             if item in model:
                 return True
         return False
 
-    def __dir__(self):
+    def __dir__(self) -> list[str]:
         return list(self.keys())
 
-    def keys(self):
-
-        return chain(
-            *(model.keys() for model in self.__dict__[UnionModel._MODELS_KEY])
-        )
+    def keys(self) -> KeysView[str]:
+        return dict.fromkeys(chain.from_iterable(model.keys() for model in self._models)).keys()
 
 
-def assert_models_deeply_equal(a: Any, b: Any) -> None:
+def assert_models_deeply_equal(a: object, b: object) -> None:
     if a is b:
         return
     elif a.__class__ is not b.__class__:

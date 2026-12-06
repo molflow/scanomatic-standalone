@@ -9,10 +9,9 @@ assignees: ''
 
 # 📋 Info
 
-Ipsum lorem...
+Describe the change and why it is needed.
 
 # 🏁 DoD
 
-- [ ] A
-- [ ] B
-- [ ] C
+
+- [ ] Describe the observable outcome that will show the task is complete.

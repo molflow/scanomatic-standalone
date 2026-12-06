@@ -1,16 +1,20 @@
 import os
 import re
 import string
-from typing import Literal, Type, Union, cast
+from typing import Literal, Type, Union
 
 import scanomatic.io.app_config as app_config
 import scanomatic.io.fixtures as fixtures
 from scanomatic.data_processing.calibration import get_active_cccs
 from scanomatic.models.factories.scanning_factory import ScanningModelFactory
-from scanomatic.models.scanning_model import ScanningModel, ScanningModelFields
+from scanomatic.models.scanning_model import (
+    PlateDescription,
+    ScanningModel,
+    ScanningModelFields,
+)
 from scanomatic.models.validators.tools import (
     correct_type_and_in_bounds,
-    is_pinning_formats
+    is_pinning_formats,
 )
 
 ValidationResult = Union[Literal[True], ScanningModelFields]
@@ -24,16 +28,8 @@ def _correct_type_and_in_bounds(
     attr: ScanningModelFields,
     dtype: Type,
 ) -> ValidationResult:
-    return cast(
-        ScanningModelFields,
-        correct_type_and_in_bounds(
-            model,
-            attr,
-            dtype,
-            _GET_MIN_MODEL,
-            _GET_MAX_MODEL,
-            ScanningModelFactory,
-        )
+    return correct_type_and_in_bounds(
+        model, attr, dtype, _GET_MIN_MODEL, _GET_MAX_MODEL, ScanningModelFactory,
     )
 
 
@@ -143,17 +139,10 @@ def validate_scanner(model: ScanningModel) -> ValidationResult:
 
 
 def validate_plate_descriptions(model: ScanningModel) -> ValidationResult:
-    type_def = ScanningModelFactory.STORE_SECTION_SERIALIZERS[
-        "plate_descriptions"
-    ]
-    if not isinstance(type_def, tuple) or len(type_def) != 2:
+    if not isinstance(model.plate_descriptions, tuple):
         return ScanningModelFields.plate_descriptions
-    if not isinstance(model.plate_descriptions, type_def[0]):
+    if not all(isinstance(plate, PlateDescription) for plate in model.plate_descriptions):
         return ScanningModelFields.plate_descriptions
-
-    for plate_description in model.plate_descriptions:
-        if not isinstance(plate_description, type_def[1]):
-            return ScanningModelFields.plate_descriptions
 
     if (
         len(set(

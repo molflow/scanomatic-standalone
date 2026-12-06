@@ -1,27 +1,26 @@
+from __future__ import annotations
+
 import operator
+from collections.abc import Iterator
 from enum import Enum
-from typing import Any, Optional
+from typing import Optional, overload
 
 import numpy as np
-from scipy.ndimage import (  # type: ignore
-    binary_erosion,
-    center_of_mass,
-    gaussian_filter,
-    label
-)
-from scanomatic.data_processing.convolution import FilterArray
+from scipy.ndimage import binary_erosion, center_of_mass, gaussian_filter, label
 
 import scanomatic.image_analysis.blob as blob
 import scanomatic.image_analysis.histogram as histogram
+from scanomatic.data_processing.convolution import FilterArray
 from scanomatic.generics.maths import mid50_mean as iqr_mean
 from scanomatic.generics.maths import quantiles_stable
-from scanomatic.models.analysis_model import MEASURES
-from scanomatic.models.factories.analysis_factories import (
-    AnalysisFeaturesFactory
-)
+from scanomatic.models.analysis_model import COMPARTMENTS, MEASURES
+from scanomatic.models.factories.analysis_factories import AnalysisFeaturesFactory
+
+CellItemIdentifier = tuple[int, int, int] | tuple[object, COMPARTMENTS]
+CellMeasurements = dict[MEASURES, int | float | np.number | tuple[float, float] | None]
 
 
-def points_in_circle(circle: tuple[tuple[float, float], float]):
+def points_in_circle(circle: tuple[tuple[float, float], float]) -> Iterator[tuple[int, int]]:
     """A generator to return all points whose indices are within given circle.
 
     Function takes two arguments:
@@ -48,7 +47,7 @@ def points_in_circle(circle: tuple[tuple[float, float], float]):
 
     (i0, j0), r = circle
 
-    def intceil(x):
+    def intceil(x: float) -> int:
         return int(np.ceil(x))
 
     for i in range(intceil(i0 - r), intceil(i0 + r)):
@@ -58,7 +57,7 @@ def points_in_circle(circle: tuple[tuple[float, float], float]):
 
 
 def get_round_kernel(
-    radius: float = 6.0,
+    radius: int = 6,
     outline: bool = False,
 ) -> FilterArray:
 
@@ -70,7 +69,8 @@ def get_round_kernel(
     y, x = np.ogrid[-radius: radius, -radius: radius]
 
     if outline:
-        index = radius ** 2 - 1 <= x ** 2 + y ** 2 <= radius ** 2 + 2
+        squared_distance = x ** 2 + y ** 2
+        index = (radius ** 2 - 1 <= squared_distance) & (squared_distance <= radius ** 2 + 2)
 
     else:
         index = x ** 2 + y ** 2 <= radius ** 2
@@ -83,11 +83,29 @@ def get_round_kernel(
     return round_kernel
 
 
+@overload
 def get_array_subtraction(
     array_one: np.ndarray,
     array_two: np.ndarray,
     offset: tuple[int, int],
-    output=None,
+    output: None = None,
+) -> np.ndarray: ...
+
+
+@overload
+def get_array_subtraction(
+    array_one: np.ndarray,
+    array_two: np.ndarray,
+    offset: tuple[int, int],
+    output: np.ndarray,
+) -> None: ...
+
+
+def get_array_subtraction(
+    array_one: np.ndarray,
+    array_two: np.ndarray,
+    offset: tuple[int, int],
+    output: np.ndarray | None = None,
 ) -> Optional[np.ndarray]:
     """Makes offsetted subtractions for A1 - A2 independent of sizes
 
@@ -159,9 +177,9 @@ class CellItem:
 
     def __init__(
         self,
-        identifier: tuple[int, int, int],
+        identifier: CellItemIdentifier,
         grid_array: np.ndarray,
-    ):
+    ) -> None:
         """Cell_Item is a super-class for Blob, Background and Cell and should
         not be accessed directly.
 
@@ -190,9 +208,10 @@ class CellItem:
 
         self._identifier = identifier
         self._compartment_type = identifier[-1]
+        measurements: CellMeasurements = {}
         self.features = AnalysisFeaturesFactory.create(
             index=self._compartment_type,
-            data={},
+            data=measurements,
         )
         self._features_key_list = [
             MEASURES.Count,
@@ -205,7 +224,7 @@ class CellItem:
         self.features.shape = (len(self._features_key_list),)
         self.old_filter = None
 
-    def set_data_source(self, data_source) -> None:
+    def set_data_source(self, data_source: np.ndarray) -> None:
         self.grid_array = data_source
         if self.grid_array.shape != self.filter_array.shape:
             self.filter_array = np.zeros(
@@ -213,7 +232,7 @@ class CellItem:
                 dtype=bool,
             )
 
-    def do_analysis(self):
+    def do_analysis(self) -> None:
 
         """
         do_analysis updates the values of the features-dict.
@@ -229,22 +248,19 @@ class CellItem:
 
         """
 
-        feature_data: dict[MEASURES, Any] = self.features.data
+        feature_data = self.features.populated_data
         if self.filter_array is None or len(self._features_key_list) == 0:
             return
 
-        feature_array = None
-        feature_data[MEASURES.Count] = self.filter_array.sum()
+        count = self.filter_array.sum()
+        feature_data[MEASURES.Count] = count
 
-        feature_data[MEASURES.Sum] = self.grid_array[
-            np.where(self.filter_array)
-        ].sum()
+        feature_array = self.grid_array[np.where(self.filter_array)]
+        total = feature_array.sum()
+        feature_data[MEASURES.Sum] = total
 
-        if (
-            feature_data[MEASURES.Count] == feature_data[MEASURES.Sum]
-            or feature_data[MEASURES.Count] == 0
-        ):
-            if feature_data[MEASURES.Count] == 0:
+        if count == total or count == 0:
+            if count == 0:
                 print("GCdissect", self._identifier, "No blob")
             else:
                 print("GCdissect", self._identifier, "No background")
@@ -252,16 +268,7 @@ class CellItem:
 
         else:
 
-            feature_data[MEASURES.Mean] = (
-                feature_data[MEASURES.Sum] / feature_data[MEASURES.Count]
-            )
-
-            if (
-                MEASURES.Median in self._features_key_list
-                or MEASURES.IQR in self._features_key_list
-                or MEASURES.IQR_Mean in self._features_key_list
-            ):
-                feature_array = self.grid_array[np.where(self.filter_array)]
+            feature_data[MEASURES.Mean] = total / count
 
             if MEASURES.Median in self._features_key_list:
                 feature_data[MEASURES.Median] = np.median(feature_array)
@@ -342,7 +349,7 @@ class Blob(CellItem):
 
     def __init__(
         self,
-        identifier: tuple[int, int, int],
+        identifier: CellItemIdentifier,
         grid_array: np.ndarray,
         run_detect: bool = True,
         threshold: Optional[float] = None,
@@ -350,7 +357,7 @@ class Blob(CellItem):
         image_color_logic: str = "norm",
         center: Optional[tuple[float, float]] = None,
         radius: Optional[float] = None,
-    ):
+    ) -> None:
         CellItem.__init__(self, identifier, grid_array)
         self.threshold = threshold
         if not isinstance(blob_detect, BlobDetectionTypes):
@@ -359,7 +366,7 @@ class Blob(CellItem):
             except KeyError:
                 blob_detect = BlobDetectionTypes.DEFAULT
         if blob_detect is BlobDetectionTypes.THRESHOLD:
-            self.detect_function = self.threshold
+            self.detect_function = self.threshold_detect
         elif blob_detect is BlobDetectionTypes.ITERATIVE:
             self.detect_function = self.iterative_threshold_detect
         else:
@@ -426,9 +433,9 @@ class Blob(CellItem):
 
     def set_threshold(
         self,
-        threshold: float = None,
+        threshold: float | None = None,
         relative: bool = False,
-        im=None,
+        im: np.ndarray | None = None,
     ) -> None:
         """
         set_threshold allows user to set the threshold manually or, if no
@@ -450,6 +457,10 @@ class Blob(CellItem):
 
         if threshold is not None:
             if relative:
+                if self.threshold is None:
+                    self.set_threshold(im=im)
+                if self.threshold is None:
+                    raise ValueError("Cannot adjust an undefined threshold")
                 self.threshold += threshold
             else:
                 self.threshold = threshold
@@ -460,7 +471,7 @@ class Blob(CellItem):
             self.histogram.re_hist(im)
             self.threshold = histogram.otsu(histogram=self.histogram)
 
-    def get_diff(self, other_img, other_blob):
+    def get_diff(self, other_img: np.ndarray, other_blob: FilterArray) -> np.ndarray:
         """
         get_diff withdraws the other_img values from current image
         (a copy of it) superimposoing them using each blob-detection
@@ -475,9 +486,11 @@ class Blob(CellItem):
         if np.isnan(offset).sum() > 0:
             offset = np.zeros(2)
 
-        return get_array_subtraction(other_img, self.grid_array, offset)
+        return get_array_subtraction(other_img, self.grid_array, (int(offset[0]), int(offset[1])))
 
-    def get_ideal_circle(self, c_array: Optional[FilterArray] = None):
+    def get_ideal_circle(
+        self, c_array: Optional[FilterArray] = None
+    ) -> tuple[tuple[float, float], float]:
         """
         get_ideal_circle is a function that extracts the ideal
         circle from an array assuming that there's only one
@@ -537,13 +550,13 @@ class Blob(CellItem):
 
         perfect_blob = get_round_kernel(radius=radius)
 
-        offset = [
-            np.round(i[0] - i[1] / 2.0) for i in
-            zip(center_of_mass_position,  perfect_blob.shape)
-        ]
+        offset = (
+            round(center_of_mass_position[0] - perfect_blob.shape[0] / 2),
+            round(center_of_mass_position[1] - perfect_blob.shape[1] / 2),
+        )
 
         diff_array = np.abs(get_array_subtraction(
-            c_array,
+            c_array.astype(np.int8),
             perfect_blob,
             offset,
         ))
@@ -716,7 +729,7 @@ class Blob(CellItem):
 
     def threshold_detect(
         self,
-        im=None,
+        im: np.ndarray | None = None,
         threshold: Optional[float] = None,
         color_logic: Optional[str] = None,
     ) -> None:
@@ -759,70 +772,27 @@ class Blob(CellItem):
         self.filter_array[...] = False
 
         stencil = get_round_kernel(int(np.round(radius)))
-        x_size = (stencil.shape[0] - 1) / 2
-        y_size = (stencil.shape[1] - 1) / 2
-        center = list(map(int, list(map(round, center))))
+        image_slices = []
+        stencil_slices = []
+        for coordinate, size, limit in zip(center, stencil.shape, self.filter_array.shape):
+            origin = round(coordinate) - size // 2
+            start = max(origin, 0)
+            stop = min(origin + size, limit)
+            if stop <= start:
+                return
+            image_slices.append(slice(start, stop))
+            stencil_slices.append(slice(start - origin, stop - origin))
 
-        if (
-            self.filter_array.shape[0] > center[0] + x_size + 1
-            and center[0] - x_size >= 0
-        ):
-
-            x_slice = slice(center[0] - x_size, center[0] + x_size + 1, None)
-            x_stencil_slice = slice(None, None, None)
-
-        elif center[0] - x_size < 0:
-
-            x_slice = slice(None, center[0] + x_size + 1, None)
-            x_stencil_slice = slice(
-                stencil.shape[0] - (center[0] + x_size + 1),
-                None,
-                None,
-            )
-
-        else:
-            x_slice = slice(center[0] - x_size, None, None)
-            x_stencil_slice = slice(
-                None,
-                self.filter_array.shape[0] - center[0] + x_size,
-                None,
-            )
-
-        if (
-            self.filter_array.shape[1] > center[1] + y_size + 1
-            and center[1] - y_size >= 0
-        ):
-
-            y_slice = slice(center[1] - y_size, center[1] + y_size + 1, None)
-            y_stencil_slice = slice(None, None, None)
-
-        elif center[1] - y_size < 0:
-
-            y_slice = slice(None, center[1] + y_size + 1, None)
-            y_stencil_slice = slice(
-                stencil.shape[1] - (center[1] + y_size + 1),
-                None,
-                None,
-            )
-
-        else:
-            y_slice = slice(center[1] - y_size, None, None)
-            y_stencil_slice = slice(
-                None,
-                self.filter_array.shape[1] - center[1] + y_size,
-                None,
-            )
-
-        self.filter_array[(x_slice, y_slice)] |= (
-            stencil[(x_stencil_slice, y_stencil_slice)]
-        )
+        self.filter_array[tuple(image_slices)] = stencil[tuple(stencil_slices)]
 
     def default_detect(self) -> None:
         if self.grid_array.size:
             self.BLOB_RECIPE.analyse(self.grid_array, self.filter_array)
             self.keep_best_blob()
 
-    def get_candidate_blob_ranks(self):
+    def get_candidate_blob_ranks(
+        self,
+    ) -> tuple[int, dict[int, float], dict[int, tuple[float, float]], np.ndarray]:
         label_array, number_of_labels = label(self.filter_array)
         qualities = {}
         centre_of_masses = {}
@@ -841,15 +811,8 @@ class Blob(CellItem):
 
                 area = np.sum(current_label_filter)
 
-                dim_extents = [-1, -1]
-                for dim in range(2):
-                    over_axis_sum = np.where(np.sum(
-                        current_label_filter,
-                        axis=dim,
-                    ) > 0)
-                    dim_extents[dim] = (
-                        max(*over_axis_sum) - min(*over_axis_sum) + 1.0
-                    )
+                rows, columns = np.nonzero(current_label_filter)
+                dim_extents = (np.ptp(rows) + 1, np.ptp(columns) + 1)
 
                 qualities[label_value] = (
                     area * min(dim_extents) / max(dim_extents)
@@ -857,7 +820,6 @@ class Blob(CellItem):
 
         return number_of_labels, qualities, centre_of_masses, label_array
 
-    # noinspection PyTypeChecker
     def keep_best_blob(self) -> None:
         """Evaluates all blobs detected and keeps the best one"""
 
@@ -906,7 +868,13 @@ class Blob(CellItem):
 
 
 class Background(CellItem):
-    def __init__(self, identifier, grid_array, blob_instance, run_detect=True):
+    def __init__(
+        self,
+        identifier: CellItemIdentifier,
+        grid_array: np.ndarray,
+        blob_instance: Blob,
+        run_detect: bool = True,
+    ) -> None:
         CellItem.__init__(self, identifier, grid_array)
 
         if isinstance(blob_instance, Blob):
@@ -916,7 +884,7 @@ class Background(CellItem):
         if run_detect:
             self.detect()
 
-    def detect(self, **kwargs) -> None:
+    def detect(self, **kwargs: object) -> None:
         """
         detect finds the background
 
@@ -929,7 +897,8 @@ class Background(CellItem):
         if self.blob and self.blob.filter_array is not None:
             self.filter_array[...] = True
             self.filter_array[np.where(self.blob.filter_array)] = False
-            self.filter_array[np.where(self.blob.trash_array)] = False
+            if self.blob.trash_array is not None:
+                self.filter_array[self.blob.trash_array] = False
             self.filter_array = binary_erosion(
                 self.filter_array,
                 iterations=3,
@@ -944,11 +913,11 @@ class Cell(CellItem):
 
     def __init__(
         self,
-        identifier,
-        grid_array,
-        run_detect=True,
-        threshold=-1,
-    ):
+        identifier: CellItemIdentifier,
+        grid_array: np.ndarray,
+        run_detect: bool = True,
+        threshold: float = -1,
+    ) -> None:
         CellItem.__init__(self, identifier, grid_array)
 
         self.threshold = threshold
@@ -957,7 +926,7 @@ class Cell(CellItem):
             self.detect()
 
     @staticmethod
-    def detect(**kwargs) -> None:
+    def detect(**kwargs: object) -> None:
         """
         detect makes a filter that is true for the full area
 

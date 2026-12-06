@@ -1,9 +1,10 @@
 import importlib
 import sys
+from types import ModuleType, TracebackType
 
 
 class ExpiringModule:
-    def __init__(self, module, run_code=""):
+    def __init__(self, module: str, run_code: str = "") -> None:
         """A module that gets deleted after use
 
         Args:
@@ -31,7 +32,7 @@ class ExpiringModule:
         self.__variables = []
         self.__modules = []
 
-    def __enter__(self):
+    def __enter__(self) -> ModuleType:
         self.__variables = [v for v in globals().keys()]
         self.__modules = [v for v in sys.modules]
 
@@ -47,7 +48,12 @@ class ExpiringModule:
 
         return mod
 
-    def __exit__(self, exc_type, exc_val, exc_tb):
+    def __exit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc_val: BaseException | None,
+        exc_tb: TracebackType | None,
+    ) -> None:
         for m in self.__modules:
             del sys.modules[m]
 

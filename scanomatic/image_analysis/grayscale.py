@@ -1,7 +1,9 @@
 import os
 import configparser
-from collections.abc import Callable
+from ast import literal_eval
 from dataclasses import dataclass
+
+from pydantic import ConfigDict, TypeAdapter
 
 import scanomatic
 import scanomatic.io.paths as paths
@@ -15,21 +17,13 @@ _GRAYSCALE_FALLBACK_PATH = os.path.join(
     "grayscales.cfg",
 )
 _GRAYSCALE_CONFIGS = configparser.ConfigParser()
-_GRAYSCALE_VALUE_TYPES: dict[str, Callable] = {
-    'default': bool,
-    'targets': eval,
-    'sections': int,
-    'width': float,
-    'min_width': float,
-    'lower_than_half_width': float,
-    'higher_than_half_width': float,
-    'length': float,
-}
 _logger = get_logger("Grayscale settings")
 
 
 @dataclass
 class Grayscale:
+    __pydantic_config__ = ConfigDict(extra="forbid")
+
     default: bool
     width: float
     length: float
@@ -38,6 +32,9 @@ class Grayscale:
     min_width: float
     sections: int
     targets: list[float]
+
+
+_GRAYSCALE_ADAPTER = TypeAdapter(Grayscale)
 
 
 def get_grayscale_names() -> list[str]:
@@ -67,9 +64,9 @@ def get_grayscale_names() -> list[str]:
 
 def get_grayscale(grayscale_name: str) -> Grayscale:
     if grayscale_name in get_grayscale_names():
-        return Grayscale(**{
-            k: _GRAYSCALE_VALUE_TYPES[k](v) for k, v in
-            _GRAYSCALE_CONFIGS.items(grayscale_name)
+        values = dict(_GRAYSCALE_CONFIGS.items(grayscale_name))
+        return _GRAYSCALE_ADAPTER.validate_python({
+            **values, "targets": literal_eval(values["targets"]),
         })
     else:
         raise Exception("{0} not among known grayscales {1}".format(

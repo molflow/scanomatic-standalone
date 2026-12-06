@@ -13,8 +13,8 @@ _logger = get_logger("Project")
 
 def path_has_saved_project_state(
     directory_path: str,
-    require_phenotypes=True,
-):
+    require_phenotypes: bool = True,
+) -> bool:
     if not directory_path:
         return False
 
@@ -50,8 +50,10 @@ def path_has_saved_project_state(
     return True
 
 
-def get_project_dates(directory_path):
-    def most_recent(stat_result):
+def get_project_dates(
+    directory_path: str,
+) -> tuple[float | None, float | None, float | None]:
+    def most_recent(stat_result: os.stat_result) -> float:
         return max(
             stat_result.st_mtime,
             stat_result.st_atime,
@@ -90,17 +92,15 @@ def get_project_dates(directory_path):
         _p.phenotypes_reference_offsets,
     ):
         try:
-            state_date = max(
-                state_date,
-                most_recent(os.stat(os.path.join(directory_path, path))),
-            )
+            modified = most_recent(os.stat(os.path.join(directory_path, path)))
+            state_date = modified if state_date is None else max(state_date, modified)
         except OSError:
             pass
 
     return analysis_date, phenotype_date, state_date
 
 
-def remove_state_from_path(directory_path):
+def remove_state_from_path(directory_path: str) -> None:
     _p = paths.Paths()
     n = 0
 

@@ -1,15 +1,15 @@
 import hashlib
 import time
 from math import trunc
-from typing import Any, Optional, Union
+from typing import Optional, Union
 
 import scanomatic.generics.decorators as decorators
-from scanomatic.generics.model import Model
 import scanomatic.io.app_config as app_config
 import scanomatic.io.scanner_manager as scanner_manager
 import scanomatic.models.rpc_job_models as rpc_job_models
 import scanomatic.server.jobs as jobs
 import scanomatic.server.queue as queue
+from scanomatic.generics.model import Model
 from scanomatic.io.logger import get_logger
 from scanomatic.io.paths import Paths
 from scanomatic.io.resource_status import Resource_Status
@@ -22,7 +22,7 @@ def get_id() -> str:
 
 
 class Server:
-    def __init__(self):
+    def __init__(self) -> None:
 
         config = app_config.Config()
 
@@ -68,7 +68,7 @@ class Server:
         self._running = False
         return True
 
-    def get_server_status(self) -> dict[str, Any]:
+    def get_server_status(self) -> dict[str, str | int | float]:
 
         if self._server_start_time is None:
             run_time = "Not Running"
@@ -89,7 +89,7 @@ class Server:
             "ResourceCPU": Resource_Status.check_cpu(),
         }
 
-    def start(self):
+    def start(self) -> None:
         if not self._started:
             self._run()
         else:
@@ -97,7 +97,7 @@ class Server:
                 "Attempted to start Scan-o-Matic server that is already running",  # noqa: E501
             )
 
-    def _job_may_be_created(self, job) -> bool:
+    def _job_may_be_created(self, job: rpc_job_models.RPCjobModel) -> bool:
         """
 
         Args:
@@ -116,14 +116,14 @@ class Server:
                 or len(self._jobs) == 0
             )
 
-    def _attempt_job_creation(self):
+    def _attempt_job_creation(self) -> None:
         next_job = self._queue.get_highest_priority()
-        if self._job_may_be_created(next_job):
+        if next_job is not None and self._job_may_be_created(next_job):
             if self._jobs.add(next_job):
                 self._queue.remove(next_job)
 
     @decorators.threaded
-    def _run(self):
+    def _run(self) -> None:
 
         self._running = True
         self._server_start_time = time.time()
@@ -145,7 +145,7 @@ class Server:
 
         self._shutdown_cleanup()
 
-    def _shutdown_cleanup(self):
+    def _shutdown_cleanup(self) -> None:
         self.logger.info("Som Server Main process shutting down")
         self._terminate_jobs()
 
@@ -157,17 +157,17 @@ class Server:
         self.logger.info("Scan-o-Matic server shutdown complete")
         self._started = False
 
-    def _save_state(self):
+    def _save_state(self) -> None:
         pass
 
-    def _terminate_jobs(self):
+    def _terminate_jobs(self) -> None:
 
         if self._jobs.running:
             self.logger.info("Asking all jobs to terminate")
 
             self._jobs.force_stop = True
 
-    def _wait_on_jobs(self):
+    def _wait_on_jobs(self) -> None:
         i = 0
         max_wait_time = 180
         start_time = time.time()
@@ -201,7 +201,7 @@ class Server:
 
         return job_id
 
-    def get_job(self, job_id: str) -> rpc_job_models.RPCjobModel:
+    def get_job(self, job_id: str) -> rpc_job_models.RPCjobModel | None:
         """Gets the rpc job model if any corresponding to the id"""
         if job_id in self._queue:
             return self._queue[job_id]
@@ -238,7 +238,7 @@ class Server:
         )
         return rpc_job.id
 
-    def verify_scanner_claim(self, rpc_job_model):
+    def verify_scanner_claim(self, rpc_job_model: rpc_job_models.RPCjobModel) -> bool:
 
         if (
             not self.scanner_manager.connected_to_scanners

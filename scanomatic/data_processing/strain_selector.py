@@ -1,20 +1,28 @@
-from collections.abc import Sequence
+from collections.abc import Callable, Iterable, Iterator, Sequence
+from typing import TypeVar
 
 import numpy as np
 
 from scanomatic.data_processing.growth_phenotypes import Phenotypes
-from scanomatic.data_processing.pheno.state import (
-    PhenotyperSettings,
-    PhenotyperState
-)
+from scanomatic.data_processing.norm import NormState
+from scanomatic.data_processing.phases.features import CurvePhaseMetaPhenotypes
+from scanomatic.data_processing.pheno.state import PhenotyperSettings, PhenotyperState
 from scanomatic.generics.phenotype_filter import FilterArray
 
+CellValue = TypeVar("CellValue")
+ScanResult = TypeVar("ScanResult")
 
-def scan(plate_meta_data, column, value_function):
+
+def scan(
+    plate_meta_data: Sequence[CellValue],
+    column: int,
+    value_function: Callable[[CellValue], ScanResult],
+) -> ScanResult:
     return value_function(plate_meta_data[column])
 
 
-SelectionType = Sequence[tuple[int, ...]]
+PlateSelection = tuple[tuple[int, ...], tuple[int, ...]]
+SelectionType = Sequence[Sequence[tuple[int, ...]]]
 
 
 class StrainSelector:
@@ -48,7 +56,7 @@ class StrainSelector:
         phenotyper_state: PhenotyperState,
         phenotyper_settings: PhenotyperSettings,
         selection: SelectionType,
-    ):
+    ) -> None:
         """Create a sub-selection accessor.
 
         Args:
@@ -60,7 +68,11 @@ class StrainSelector:
         """
         self.__phenotyper_state = phenotyper_state
         self.__phenotyper_settings = phenotyper_settings
-        self.__selection = selection
+        # NumPy indexes every row and column with [()]. Two empty axes select
+        # zero coordinates and retain trailing axes such as the scan times.
+        self.__selection: tuple[PlateSelection, ...] = tuple(
+            (plate[0], plate[1]) if plate else ((), ()) for plate in selection
+        )
 
     def __add__(self, other: "StrainSelector") -> "StrainSelector":
         if other.__phenotyper_state == self.__phenotyper_state:
@@ -82,32 +94,30 @@ class StrainSelector:
                 StrainSelector.__joined(s1, s2)
                 for s1, s2 in zip(self.__selection, other.__selection)
             )
+            return self
         else:
             raise ValueError("Other does not have matching phenotyper")
 
     @staticmethod
     def __joined(
-        selection1: SelectionType,
-        selection2: SelectionType,
-    ) -> SelectionType:
-        if selection1 and selection2:
-            return selection1[0] + selection2[0], selection1[1] + selection2[1]
-        elif selection1:
-            return selection1
-        else:
-            return selection2
+        selection1: PlateSelection,
+        selection2: PlateSelection,
+    ) -> PlateSelection:
+        return selection1[0] + selection2[0], selection1[1] + selection2[1]
 
-    def __filter(self, data) -> tuple:
+    def __filter(
+        self, data: Iterable[np.ndarray | FilterArray | None]
+    ) -> tuple[np.ndarray | None, ...]:
         return tuple(
             (d[f] if d is not None else None)
             for d, f in zip(data, self.__selection)
         )
 
     @property
-    def analysed_phenotypes(self):
+    def analysed_phenotypes(self) -> Iterator[Phenotypes]:
         for p in Phenotypes:
             if (
-                self.__phenotyper_settings.phenotypes_inclusion(p)
+                self.__phenotyper_settings.inclusion(p)
                 and self.__phenotyper_state.has_phenotype_on_any_plate(p)
             ):
                 yield p
@@ -117,49 +127,60 @@ class StrainSelector:
         return self.__selection
 
     @property
-    def raw_growth_data(self):
+    def raw_growth_data(self) -> tuple[np.ndarray | None, ...]:
         return self.__filter(self.__phenotyper_state.raw_growth_data)
 
     @property
-    def smooth_growth_data(self):
-        return self.__filter(self.__phenotyper_state.smooth_growth_data)
+    def smooth_growth_data(self) -> tuple[np.ndarray | None, ...]:
+        data = self.__phenotyper_state.smooth_growth_data
+        if data is None:
+            return (None,) * len(self.__selection)
+        return self.__filter(data)
 
     @property
-    def phenotype_names(self):
+    def phenotype_names(self) -> list[str]:
         return [
             phenotype.name for phenotype in
-            self.__phenotyper_state.analysed_phenotypes
+            self.analysed_phenotypes
         ]
 
     @property
     def phenotypes(self) -> np.ndarray:
         phenotypes = {}
-        for phenotype in self.__phenotyper_state.analysed_phenotypes:
+        for phenotype in self.analysed_phenotypes:
             phenotypes[phenotype] = self.get_phenotype(phenotype)
 
         return np.array(
             tuple(
                 tuple(
                     phenotypes[p][i] for p in
-                    self.__phenotyper_state.analysed_phenotypes
+                    self.analysed_phenotypes
                 ) for i, _ in enumerate(self.__selection)
             ),
         )
 
     @property
-    def vector_phenotypes(self):
+    def vector_phenotypes(self) -> None:
         # TODO: something here
         raise NotImplementedError()
 
     @property
-    def meta_data(self):
+    def meta_data(self) -> list[tuple[list[object], ...]]:
         md = self.__phenotyper_state.meta_data
         return [
-            tuple(md.get_data_from_numpy_where(i, s) if s else None)
+            tuple(md.get_data_from_numpy_where(i, s)) if md is not None and s[0] else ()
             for i, s in enumerate(self.__selection)
         ]
 
-    def get_phenotype(self, phenotype, **kwargs) -> list[FilterArray]:
+    def get_phenotype(
+        self,
+        phenotype: Phenotypes | CurvePhaseMetaPhenotypes,
+        *,
+        filtered: bool = True,
+        norm_state: NormState = NormState.Absolute,
+        reference_values: tuple[float | None, ...] | None = None,
+        **kwargs: object,
+    ) -> tuple[np.ndarray | None, ...]:
         """Get the phenotypes for the sub-selection.
 
         For more information see `.pheno.state.PhenotyperState.get_phenotype`.
@@ -177,7 +198,7 @@ class StrainSelector:
         return self.__filter(
             self.__phenotyper_state.get_phenotype(
                 self.__phenotyper_settings,
-                phenotype,
-                **kwargs,
+                phenotype, filtered=filtered, norm_state=norm_state,
+                reference_values=reference_values, **kwargs,
             ),
         )

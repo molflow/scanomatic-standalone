@@ -3,33 +3,33 @@ import glob
 import os
 import re
 import zipfile
-from collections.abc import Sequence
+from collections.abc import Callable, Iterator, Sequence, Sized
 from io import BytesIO, IOBase
 from itertools import chain
-from typing import IO, Any, Optional, Union, cast
+from typing import IO, Optional, TypedDict, TypeVar, Union, cast
 from urllib.parse import quote, unquote
 
 import numpy as np
-from flask import jsonify, render_template, send_file
+from flask import Response, jsonify, render_template, send_file
+from numpy.typing import ArrayLike, NDArray
 from PIL import Image
-from numpy.typing import NDArray
-from werkzeug.datastructures import FileStorage
+from pydantic import BaseModel, PositiveInt, ValidationError
+from werkzeug.datastructures import FileStorage, MultiDict
 
 from scanomatic.image_analysis.first_pass_image import FixtureImage
-from scanomatic.image_analysis.grayscale_detection import is_valid_grayscale
 from scanomatic.image_analysis.grayscale import Grayscale
+from scanomatic.image_analysis.grayscale_detection import is_valid_grayscale
+from scanomatic.image_analysis.grid_array import GridArray
 from scanomatic.io.app_config import Config
-from scanomatic.io.jsonizer import load_first
+from scanomatic.io.jsonizer import load_first_model
 from scanomatic.io.logger import get_logger, parse_log_file
 from scanomatic.io.paths import Paths
 from scanomatic.models.factories.fixture_factories import (
     FixturePlateFactory,
-    GrayScaleAreaModelFactory
+    GrayScaleAreaModelFactory,
 )
-from scanomatic.models.fixture_models import (
-    FixturePlateModel,
-    GrayScaleAreaModel
-)
+from scanomatic.models.fixture_models import FixturePlateModel, GrayScaleAreaModel
+from scanomatic.models.scanning_model import ScanningModel
 
 _safe_dir = re.compile(
     r"^[A-Za-z_0-9.%/ \\ -]*$"
@@ -40,16 +40,51 @@ _no_super = re.compile(r"/?\.{2}/")
 _logger = get_logger("UI API helpers")
 _ALLOWED_EXTENSIONS = {'.png', '.jpg', '.jpeg', '.gif', '.tiff'}
 _TOO_LARGE_GRAYSCALE_AREA = 300000
+_Pixel = TypeVar("_Pixel")
+
+
+class _GetListOptions(TypedDict, total=False):
+    type: Callable[[str], float]
+
+
+class GridParameters(BaseModel):
+    pinning_format: tuple[PositiveInt, PositiveInt]
+    gridding_correction: tuple[int, int] | None = None
+
+
+class _FixtureArea(BaseModel):
+    grayscale: bool
+    x1: float
+    x2: float
+    y1: float
+    y2: float
+    plate: int | None = None
+
+
+def grid_cell_corners(grid: GridArray) -> tuple[list[list[list[int]]], list[list[list[int]]]]:
+    rows, columns = grid.grid_shape
+    corners1 = []
+    corners2 = []
+    for row in range(rows):
+        first = []
+        last = []
+        for column in range(columns):
+            cell = grid[row, column]
+            first.append([int(value) for value in cell.xy1])
+            last.append([int(value) for value in cell.xy2])
+        corners1.append(first)
+        corners2.append(last)
+    return corners1, corners2
 
 
 def json_abort(
-    status_code,
-    success=False,
-    is_endpoint=True,
-    reason="",
-    *args,
-    **kwargs,
-):
+    status_code: int,
+    success: bool = False,
+    is_endpoint: bool = True,
+    reason: str | None = "",
+    *args: object,
+    **kwargs: object,
+) -> Response:
     response = jsonify(
         success=success,
         is_endpoint=is_endpoint,
@@ -61,7 +96,7 @@ def json_abort(
     return response
 
 
-def image_is_allowed(ext):
+def image_is_allowed(ext: str) -> bool:
     """Validates that the image extension is allowed
 
     :param ext: The image file's extension
@@ -72,7 +107,9 @@ def image_is_allowed(ext):
     return ext.lower() in _ALLOWED_EXTENSIONS
 
 
-def string_parse_2d_list(data_string, dtype=float):
+def string_parse_2d_list(
+    data_string: object, dtype: Callable[[str], float] = float
+) -> list[list[float]] | None:
 
     if not isinstance(data_string, str):
         return None
@@ -89,12 +126,12 @@ def string_parse_2d_list(data_string, dtype=float):
 
 
 def get_2d_list(
-    data,
-    key,
-    getlist_kwargs=None,
-    use_fallback=True,
-    dtype=float,
-):
+    data: MultiDict,
+    key: str,
+    getlist_kwargs: _GetListOptions | None = None,
+    use_fallback: bool = True,
+    dtype: Callable[[str], float] = float,
+) -> tuple[Sequence[str | float], ...] | list[list[float]] | None:
     """
 
     :param data: Example a request.values
@@ -102,15 +139,13 @@ def get_2d_list(
     :return: Nested tuples.
     """
 
-    key += "[{0}][]"
-
     if getlist_kwargs is None:
         getlist_kwargs = {}
 
-    def _list_enumerator():
+    def _list_enumerator() -> Iterator[str]:
         i = 0
         while True:
-            tmp = key.format(i)
+            tmp = f"{key}[{i}][]"
             if tmp in data:
                 yield tmp
                 i += 1
@@ -122,15 +157,15 @@ def get_2d_list(
     )
 
     if not value and use_fallback:
-        value = string_parse_2d_list(data.get(key, type=dtype))
+        return string_parse_2d_list(data.get(key), dtype=dtype)
 
     return value
 
 
-def valid_array_dimensions(dims, *arrs):
+def valid_array_dimensions(dims: int, *arrs: object) -> bool:
     for arr in arrs:
         try:
-            if arr.ndim != dims:
+            if getattr(arr, 'ndim', None) != dims:
                 return False
         except (AttributeError, TypeError):
             return False
@@ -148,18 +183,18 @@ def get_area_too_large_for_grayscale(
     return area_size > _TOO_LARGE_GRAYSCALE_AREA
 
 
-def get_grayscale_is_valid(values, grayscale: Grayscale):
+def get_grayscale_is_valid(values: ArrayLike | None, grayscale: Grayscale) -> bool:
     if values is None:
         return False
-    return is_valid_grayscale(grayscale.targets, np.asarray(values))
+    return is_valid_grayscale(np.asarray(grayscale.targets), np.asarray(values))
 
 
-def usable_plates(plates):
+def usable_plates(plates: Sequence[FixturePlateModel]) -> bool:
 
-    def usable_plate(plate: FixturePlateModel):
+    def usable_plate(plate: FixturePlateModel) -> bool:
         return plate.x2 > plate.x1 and plate.y2 > plate.y1
 
-    def unique_valid_indices():
+    def unique_valid_indices() -> bool:
         return tuple(
             sorted(plate.index - 1 for plate in plates)
         ) == tuple(range(len(plates)))
@@ -176,20 +211,17 @@ def usable_plates(plates):
     return True
 
 
-def safe_directory_name(name):
+def safe_directory_name(name: str) -> bool:
     return _safe_dir.match(name) is not None and _no_super.search(name) is None
 
 
-def convert_url_to_path(url):
-    if url is None:
-        url = ""
-    else:
-        url = unquote(url).split("/")
+def convert_url_to_path(url: str | None) -> str:
+    parts = unquote(url).split("/") if url else []
     root = Config().paths.projects_root
-    return os.path.abspath(os.path.join(*chain([root], url)))
+    return os.path.abspath(os.path.join(root, *parts))
 
 
-def convert_path_to_url(prefix, path):
+def convert_path_to_url(prefix: str, path: str) -> str | None:
     if prefix:
         path = "/".join(chain(
             [prefix],
@@ -206,11 +238,11 @@ def convert_path_to_url(prefix, path):
     return None
 
 
-def path_is_in_jail(path):
+def path_is_in_jail(path: str) -> bool:
     return Config().paths.projects_root in path
 
 
-def get_search_results(path, url_prefix):
+def get_search_results(path: str, url_prefix: str) -> dict[str, Sequence[str | None]]:
     projects = _get_possible_paths(path)
     names = list(get_project_name(p) for p in projects)
     urls = list(convert_path_to_url(url_prefix, p) for p in projects)
@@ -224,7 +256,7 @@ def get_search_results(path, url_prefix):
     return {'names': names, 'urls': urls}
 
 
-def _get_possible_paths(path):
+def _get_possible_paths(path: str) -> tuple[str, ...]:
     dirs = tuple()
     root = None
     for root, dirs, _ in os.walk(path, followlinks=True):
@@ -235,7 +267,7 @@ def _get_possible_paths(path):
     return tuple(os.path.join(root, d) for d in dirs)
 
 
-def get_project_name(project_path):
+def get_project_name(project_path: str) -> str | None:
     no_name = None
     if not path_is_in_jail(project_path):
         return no_name
@@ -248,7 +280,7 @@ def get_project_name(project_path):
     )
     if candidates:
         for candidate in candidates:
-            model = load_first(candidate)
+            model = load_first_model(candidate, ScanningModel)
             if model:
                 return model.project_name if model.project_name else no_name
 
@@ -258,7 +290,7 @@ def get_project_name(project_path):
     return no_name
 
 
-def strip_empty_exits(exits: list[str], data: dict):
+def strip_empty_exits(exits: list[str], data: dict[str, object]) -> None:
     """
         :param exits : Exit keys
         :type exits : list[str]
@@ -269,7 +301,8 @@ def strip_empty_exits(exits: list[str], data: dict):
     all_exits = [e for e in exits]
 
     for e in all_exits:
-        if e in data and (data[e] is None or len(data[e]) == 0):
+        value = data.get(e)
+        if e in data and (value is None or isinstance(value, Sized) and len(value) == 0):
             _logger.info(f"Removing {e} from exits because {data[e]} is empty")
             del data[e]
             exits.remove(e)
@@ -281,7 +314,9 @@ def strip_empty_exits(exits: list[str], data: dict):
             )
 
 
-def json_response(exits, data, success=True):
+def json_response(
+    exits: list[str], data: dict[str, object], success: bool | None = True
+) -> dict[str, object]:
     strip_empty_exits(exits, data)
     is_endpoint = len(exits) == 0
     data["is_endpoint"] = is_endpoint
@@ -298,7 +333,7 @@ def json_response(exits, data, success=True):
     return data
 
 
-def get_common_root_and_relative_paths(*file_list):
+def get_common_root_and_relative_paths(*file_list: str) -> tuple[str, tuple[str, ...]]:
 
     dir_list = set(tuple(
         os.path.dirname(f) if os.path.isfile(f) else f
@@ -319,7 +354,7 @@ def get_common_root_and_relative_paths(*file_list):
     return root, tuple(f[start_at:] for f in file_list)
 
 
-def serve_zip_file(zip_name, *file_list):
+def serve_zip_file(zip_name: str, *file_list: str) -> Response:
     """Serves a zip-file created from a file list
 
     Code inspired by:
@@ -356,25 +391,25 @@ def serve_zip_file(zip_name, *file_list):
     )
 
 
-def serve_pil_image(pil_img: Image.Image):
+def serve_pil_image(pil_img: Image.Image) -> Response:
     img_io = BytesIO()
     pil_img.save(img_io, 'JPEG', quality=70)
     img_io.seek(0)
     return send_file(img_io, mimetype='image/jpeg')
 
 
-def serve_numpy_as_image(data):
+def serve_numpy_as_image(data: np.ndarray) -> Response:
     return serve_pil_image(Image.fromarray(data))
 
 
-def get_fixture_image_by_name(name, ext="tiff"):
+def get_fixture_image_by_name(name: str, ext: str = "tiff") -> FixtureImage:
 
     fixture_file = Paths().get_fixture_path(name)
     image_path = os.path.extsep.join((fixture_file, ext))
     return get_fixture_image(name, image_path)
 
 
-def get_fixture_image(name, image_path) -> FixtureImage:
+def get_fixture_image(name: str, image_path: str) -> FixtureImage:
     fixture = FixtureImage(reference_overwrite_mode=True)
     fixture.name = name
     fixture.set_image(image_path=image_path)
@@ -406,9 +441,9 @@ def remove_pad_decode_base64(data: Union[bytes, str]) -> bytes:
 
 
 def get_image_data_as_array(
-    image_data: Union[list[Any], IOBase, FileStorage, str, NDArray[Any]],
+    image_data: Union[list[_Pixel], IOBase, FileStorage, str, NDArray[np.generic]],
     reshape: Optional[Union[list[int], tuple[int, ...]]] = None,
-) -> NDArray[Any]:
+) -> NDArray[np.generic]:
     if isinstance(image_data, str):
         stream = BytesIO()
         stream.write(image_data.encode())
@@ -452,9 +487,9 @@ def get_fixture_image_from_data(
     return fixture
 
 
-def usable_markers(markers, image):
+def usable_markers(markers: Sequence[object] | np.ndarray, image: np.ndarray) -> bool:
 
-    def marker_inside_image(marker):
+    def marker_inside_image(marker: np.ndarray) -> bool:
         """Compares marker to image shape
 
         Note that image shape comes in y, x order while markers come in x, y
@@ -470,11 +505,11 @@ def usable_markers(markers, image):
         )
         if not val:
             _logger.error(f"Marker {marker} is outside image {image.shape}")
-        return val
+        return bool(val)
 
     try:
         markers_array = np.array(markers, dtype=float)
-    except ValueError:
+    except (TypeError, ValueError):
         return False
 
     if (
@@ -493,49 +528,40 @@ def usable_markers(markers, image):
 
 
 def split_areas_into_grayscale_and_plates(
-    areas: Sequence,
+    areas: Sequence[object],
 ) -> tuple[Optional[GrayScaleAreaModel], list[FixturePlateModel]]:
     gs = None
     plates = []
-    for area in areas:
+    for raw_area in areas:
         try:
-            if area['grayscale']:
-                gs = GrayScaleAreaModelFactory.create(
-                    x1=area['x1'],
-                    x2=area['x2'],
-                    y1=area['y1'],
-                    y2=area['y2'],
-                )
-            else:
-                plates.append(
-                    FixturePlateFactory.create(
-                        x1=area['x1'],
-                        x2=area['x2'],
-                        y1=area['y1'],
-                        y2=area['y2'],
-                        index=area['plate']
-                    ),
-                )
-
-        except (AttributeError, KeyError, TypeError):
-            _logger.warning(
-                f"Bad data: '{area}' does not have the expected area attributes",  # noqa: E501
-            )
-
+            area = _FixtureArea.model_validate(raw_area)
+        except ValidationError:
+            _logger.warning("Invalid fixture area %r", raw_area)
+            continue
+        coords = dict(x1=area.x1, x2=area.x2, y1=area.y1, y2=area.y2)
+        if area.grayscale:
+            gs = GrayScaleAreaModelFactory.create(**coords)
+        elif area.plate is not None:
+            plates.append(FixturePlateFactory.create(**coords, index=area.plate))
+        else:
+            _logger.warning("Missing plate index in fixture area %r", raw_area)
     return gs, plates
 
 
-def serve_log_as_html(log_path, title):
+def serve_log_as_html(log_path: str, title: str) -> str:
     data = parse_log_file(log_path)
-    data['garbage'] = [line.replace("\n", "<br>") for line in data['garbage']]
-    for e in data['records']:
-        e['message'] = e['message'].split("\n")
-
     if data:
         return render_template(
             Paths().ui_log_template,
             title=title,
-            **data,
+            **{
+                **data,
+                "garbage": [line.replace("\n", "<br>") for line in data["garbage"]],
+                "records": [
+                    {**record, "message": record["message"].split("\n")}
+                    for record in data["records"]
+                ],
+            },
         )
     else:
         return render_template(

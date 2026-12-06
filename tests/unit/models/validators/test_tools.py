@@ -1,7 +1,7 @@
 import math
 from os import sep
 from pathlib import Path
-from typing import Any, Literal, Optional, Type, Union
+from typing import Literal, Optional, Type, Union
 
 import pytest
 
@@ -20,16 +20,16 @@ from scanomatic.models.validators.tools import (
     is_pinning_formats,
     is_real_number,
     is_safe_path,
-    is_tuple_or_list
+    is_tuple_or_list,
 )
 
 
-def test_is_file_when_not(tmpdir: Path):
-    assert is_file(str(tmpdir)) is False
+def test_is_file_when_not(tmp_path: Path) -> None:
+    assert is_file(str(tmp_path)) is False
 
 
-def test_is_file(tmpdir: Path):
-    p = tmpdir / 'test.txt'
+def test_is_file(tmp_path: Path) -> None:
+    p = tmp_path / 'test.txt'
     p.write_text('hello', 'utf-8')
     assert is_file(str(p))
 
@@ -42,7 +42,7 @@ def test_is_file(tmpdir: Path):
     ((12, 23.5), False),
     ((12, 23), True),
 ))
-def test_is_pinning_format(fmt: Any, expect: bool):
+def test_is_pinning_format(fmt: object, expect: bool) -> None:
     assert is_pinning_format(fmt) is expect
 
 
@@ -56,7 +56,7 @@ def test_is_pinning_format(fmt: Any, expect: bool):
     (((12, 23), False, (12, 3)), True),
     (((12, 23), [], (12, 3)), False),
 ))
-def test_is_pinning_formats(fmt: Any, expect: bool):
+def test_is_pinning_formats(fmt: object, expect: bool) -> None:
     assert is_pinning_formats(fmt) is expect
 
 
@@ -67,7 +67,7 @@ def test_is_pinning_formats(fmt: Any, expect: bool):
     (f'this{sep}path', False),
     (42, False),
 ))
-def test_is_safe_path(path: Any, expect: bool):
+def test_is_safe_path(path: object, expect: bool) -> None:
     assert is_safe_path(path) is expect
 
 
@@ -78,7 +78,7 @@ def test_is_safe_path(path: Any, expect: bool):
     (42, False),
     (None, False),
 ])
-def test_is_tuple_or_list(obj: Any, expected: bool):
+def test_is_tuple_or_list(obj: object, expected: bool) -> None:
     assert is_tuple_or_list(obj) == expected
 
 
@@ -92,7 +92,7 @@ def test_is_tuple_or_list(obj: Any, expected: bool):
     ((1, 2, 3), True),
     ((1.123, 2, 3), False),
 ])
-def test_is_coordinates(obj: Any, expected: bool):
+def test_is_coordinates(obj: object, expected: bool) -> None:
     assert is_coordinates(obj) is expected
 
 
@@ -107,7 +107,7 @@ def test_is_coordinates(obj: Any, expected: bool):
     (math.nan, False),
     (-math.inf, False),
 ])
-def test_is_real_number(obj: Any, expected: bool):
+def test_is_real_number(obj: object, expected: bool) -> None:
     assert is_real_number(obj) == expected
 
 
@@ -119,7 +119,7 @@ def test_is_real_number(obj: Any, expected: bool):
     ('a', False),
     (None, False),
 ])
-def test_numeric_positive_or_neg_one(obj: Any, expected: bool):
+def test_numeric_positive_or_neg_one(obj: object, expected: bool) -> None:
     assert is_numeric_positive_or_neg_one(obj) is expected
 
 
@@ -134,10 +134,10 @@ def test_numeric_positive_or_neg_one(obj: Any, expected: bool):
     (None, False, False),
 ])
 def test_int_positive_or_neg_one(
-    obj: Any,
+    obj: object,
     zero: bool,
     expected: bool,
-):
+) -> None:
     assert is_int_positive_or_neg_one(obj, allow_zero=zero) is expected
 
 
@@ -155,7 +155,7 @@ def test_in_bounds(
     min_value: Optional[float],
     max_value: Optional[float],
     expected: bool,
-):
+) -> None:
     model = GridModelFactory.create(manual_threshold=value)
     min_model = GridModelFactory.create(manual_threshold=min_value)
     max_model = GridModelFactory.create(manual_threshold=max_value)
@@ -174,10 +174,10 @@ def test_in_bounds(
     (11., float, GridModelFields.manual_threshold),
 ))
 def test_correct_type_and_in_bounds(
-    value: Any,
+    value: object,
     wanted_type: Type,
     expected: Union[Literal[True], GridModelFields],
-):
+) -> None:
     def min_maker(m: Model, factory: Type[AbstractModelFactory]) -> Model:
         assert isinstance(m, Model)
         assert issubclass(factory, AbstractModelFactory)

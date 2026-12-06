@@ -9,25 +9,20 @@ assignees: ''
 
 # 🐛 Description
 
-Ipsum lorem..
+What happened? Include the Scan-o-Matic version, image tag or Git commit and how you ran it (Compose, native launcher or VS Code Dev Container).
 
 # 🔢 To reproduce
 
-1. Go to '...'
-2. Click on '....'
-3. Scroll down to '....'
-4. See error
+List the steps that reproduce the problem. For an analysis job, identify the last stage that completed.
 
 # ✌🏽 Expected behaviour
 
-What should have happened
+What did you expect to see?
 
 # 📷 Screenshots
 
-If applicable
+Attach a screenshot if it helps explain the problem.
 
-# 💻 Traceback
+# 💻 Logs or traceback
 
-```
-Paste here logs here...
-```
+Include the relevant excerpt from `logs/server.log`, `logs/ui_server.log` or the project job log. Redact credentials and sensitive project details.

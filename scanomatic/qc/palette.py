@@ -1,14 +1,22 @@
+from __future__ import annotations
+
 import random
+from collections.abc import Iterator, Sequence
 from itertools import permutations
 
 try:
-    from matplotlib import colors as mplColors  # type: ignore
+    from matplotlib import colors as mplColors
     MATPLOTLIB = True
 except ImportError:
     MATPLOTLIB = False
 
 
-def get(N: int, **kwargs):
+def get(
+    N: int,
+    *,
+    base: Sequence[float] | mplColors.Colormap | None = None,
+    alpha: float | None = None,
+) -> Iterator[tuple[float, ...]]:
     """Generator that produces a colorseries of length N.
 
     Parameters:
@@ -28,25 +36,18 @@ def get(N: int, **kwargs):
             colors will be sampled.
     """
 
-    if (
-        'base' in kwargs and MATPLOTLIB and
-        isinstance(kwargs['base'], mplColors.Colormap)
-    ):
+    if MATPLOTLIB and isinstance(base, mplColors.Colormap):
         for n in range(N):
-            yield kwargs['base'](n * float(kwargs['base'].N) / N)
+            yield base(n * float(base.N) / N)
+        return
 
-    else:
-        if 'base' not in kwargs:
-            random.seed()
-            kwargs['base'] = [random.random() for x in range(3)]
+    if base is None:
+        random.seed()
+        base = [random.random() for _ in range(3)]
 
-        if 'alpha' in kwargs:
-            alpha = kwargs['alpha']
-        else:
-            alpha = None
-
-        summary = sum([v ** 2 for v in kwargs['base'][:3]]) ** 0.5
-        cV = [v / summary for v in kwargs['base'][:3]]
+    if not callable(base):
+        summary = sum(v ** 2 for v in base[:3]) ** 0.5
+        cV = [v / summary for v in base[:3]]
         maxV = max(cV)
         cV = [v / maxV for v in cV]
         n = 0

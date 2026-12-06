@@ -29,7 +29,7 @@ class PowerManagerModel(model.Model):
         mac: Optional[str] = None,
         name: str = "Server 1",
         power_mode: POWER_MODES = POWER_MODES.Toggle,
-    ):
+    ) -> None:
         self.type: POWER_MANAGER_TYPE = type
         self.number_of_sockets: int = number_of_sockets
         self.host: str = host
@@ -54,8 +54,8 @@ class RPCServerModel(model.Model):
         port: Optional[int] = None,
         host: Optional[str] = None,
         admin: Optional[str] = None,
-        config=None,
-    ):
+        config: object = None,
+    ) -> None:
         self.port = port
         self.host = host
         self.admin = admin
@@ -75,7 +75,7 @@ class UIServerModel(model.Model):
         port: int = 5000,
         host: str = "0.0.0.0",
         master_key: Optional[str] = None,
-    ):
+    ) -> None:
         self.port: int = port
         self.host: str = host
         self.master_key: str = master_key if master_key else str(uuid1())
@@ -98,7 +98,7 @@ class HardwareResourceLimitsModel(model.Model):
         cpu_single_free: float = 75,
         cpu_free_count: int = 1,
         checks_pass_needed: int = 3,
-    ):
+    ) -> None:
         self.memory_minimum_percent: float = memory_minimum_percent
         self.cpu_total_percent_free: float = cpu_total_percent_free
         self.cpu_single_free: float = cpu_single_free
@@ -112,7 +112,7 @@ class PathsModelFields(Enum):
 
 
 class PathsModel(model.Model):
-    def __init__(self, projects_root: str = "/somprojects"):
+    def __init__(self, projects_root: str = "/somprojects") -> None:
         self.projects_root: str = projects_root
         super().__init__()
 
@@ -133,7 +133,7 @@ class MailModel(model.Model):
         port: int = 0,
         password: Optional[str] = None,
         warn_scanning_done_minutes_before: float = 30,
-    ):
+    ) -> None:
 
         self.server: Optional[str] = server
         self.user: Optional[str] = user
@@ -180,7 +180,7 @@ class ApplicationSettingsModel(model.Model):
         paths: PathsModel,
         scanner_names: Optional[Sequence[str]] = None,
         scanner_sockets: Optional[dict[str, int]] = None,
-    ):
+    ) -> None:
         self.power_manager: PowerManagerModel = power_manager
         self.rpc_server: RPCServerModel = rpc_server
         self.ui_server: UIServerModel = ui_server

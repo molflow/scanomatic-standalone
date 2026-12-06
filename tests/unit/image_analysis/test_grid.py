@@ -5,7 +5,7 @@ from scanomatic.image_analysis import grid
 
 
 class TestGetGridSpacings:
-    def test_getting_spacing(self):
+    def test_getting_spacing(self) -> None:
         x = np.array([1, 12, 10, 11])
         y = np.array([20, 80, 40, 42])
 
@@ -48,13 +48,13 @@ class TestGetGridSpacings:
     ])
     def test_failing_spacings_returns_none(
         self,
-        x,
-        y,
-        expect_x,
-        expect_y,
-        leeway,
-        expected_outcome,
-    ):
+        x: np.ndarray,
+        y: np.ndarray,
+        expect_x: int,
+        expect_y: int,
+        leeway: float,
+        expected_outcome: tuple[None | float, ...] | tuple[None, ...],
+    ) -> None:
         spacings = grid.get_grid_spacings(
             x,
             y,
@@ -67,7 +67,7 @@ class TestGetGridSpacings:
 
 class TestGetGridParameters:
 
-    def test_getting_grid_parameters(self):
+    def test_getting_grid_parameters(self) -> None:
         x = np.array([0, 11, 16, 21, 33, 34, 41, 51])
         y = np.array([1000, 1041, 1031, 1071, 1077, 1024, 1081, 1101])
         grid_shape = (4, 6)
@@ -79,14 +79,15 @@ class TestGetGridParameters:
             spacings=spacings,
         )
 
-        assert None not in center
+        assert center is not None
+        assert new_spacings is not None
         assert (x > center[0]).any()
         assert (x < center[0]).any()
         assert (y > center[1]).any()
         assert (y < center[1]).any()
         np.testing.assert_allclose(new_spacings, spacings, rtol=0.01)
 
-    def test_failing_spacings_returns_nones(self):
+    def test_failing_spacings_returns_nones(self) -> None:
         x = np.array([0, 25])
         y = np.array([1000, 1041, 1031, 1071, 1077, 1024, 1081, 1101])
         grid_shape = (4, 6)
@@ -103,7 +104,7 @@ class TestGetGridParameters:
 
 
 class TestGetGrid:
-    def test_getting_grid_easy_plate(self, easy_plate):
+    def test_getting_grid_easy_plate(self, easy_plate: np.ndarray) -> None:
         """Expect grid and to be inside image.
 
         TODO: Expect proximity to curated positions
@@ -139,7 +140,7 @@ class TestGetGrid:
                 < easy_plate.shape[dim] - d_spacing / 2.0
             ).all()
 
-    def test_getting_expecting_wrong_spacings_fails(self, easy_plate):
+    def test_getting_expecting_wrong_spacings_fails(self, easy_plate: np.ndarray) -> None:
         expected_spacings = (137, 137)
         expected_center = (
             easy_plate.shape[0] / 2.0,
@@ -160,7 +161,7 @@ class TestGetGrid:
 
         assert draft_grid is None
 
-    def test_getting_grid_hard_plate(self, hard_plate):
+    def test_getting_grid_hard_plate(self, hard_plate: np.ndarray) -> None:
         """Only expect to be a correctly shaped grid."""
         expected_spacings = (212, 212)
         expected_center = (

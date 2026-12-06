@@ -1,0 +1,20 @@
+services:
+  workspace:
+    build:
+      context: ..
+      dockerfile: .devcontainer/Dockerfile
+    command: ["sleep", "infinity"]
+    init: true
+    user: vscode
+    environment:
+      CHROME_BIN: /usr/bin/chromium
+      UV_PROJECT_ENVIRONMENT: /home/vscode/.local/share/scanomatic/.venv
+    volumes:
+      - uv-cache:/home/vscode/.cache/uv
+      - npm-cache:/home/vscode/.npm
+      - python-env:/home/vscode/.local/share/scanomatic
+
+volumes:
+  uv-cache: {}
+  npm-cache: {}
+  python-env: {}

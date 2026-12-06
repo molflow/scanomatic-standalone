@@ -1,10 +1,11 @@
-from enum import Enum
-from typing import Any, Literal, Optional, Union, cast
 from collections.abc import Callable, Sequence
+from enum import Enum
+from typing import Literal, Optional, Protocol, Union, cast, overload
 
 import numpy as np
-from scipy.interpolate import griddata  # type: ignore
-from scipy.ndimage import (  # type: ignore
+import numpy.typing as npt
+from scipy.interpolate import griddata
+from scipy.ndimage import (
     convolve,
     gaussian_filter,
     generic_filter,
@@ -12,7 +13,7 @@ from scipy.ndimage import (  # type: ignore
     median_filter,
     sobel,
 )
-from scipy.stats import pearsonr  # type: ignore
+from scipy.stats import pearsonr
 
 from scanomatic.data_processing.data_bridge import Data_Bridge
 from scanomatic.generics.maths import mid50_mean
@@ -50,6 +51,16 @@ class NormState(Enum):
     NormalizedAbsoluteNonBatched = 3
 
 
+OffsetMask = npt.NDArray[np.bool_]
+PlateData = np.ndarray | Sequence[np.ndarray | None]
+
+
+class NormalizePlate(Protocol):
+    def __call__(
+        self, plate: np.ndarray, surface: np.ndarray, /, *, std: float | None
+    ) -> np.ndarray: ...
+
+
 class Offsets(Enum):
     """Subplate offsets with orientation
     (`scanomatic.data_processing.phenotyper.Phenotyper` data)
@@ -67,7 +78,7 @@ class Offsets(Enum):
     UpperLeft = 2
     UpperRight = 3
 
-    def __call__(self):
+    def __call__(self) -> OffsetMask:
 
         return np.array(
             [
@@ -78,7 +89,7 @@ class Offsets(Enum):
         )
 
 
-def infer_offset(arr):
+def infer_offset(arr: np.ndarray) -> Offsets:
     for offset in Offsets:
         if (offset() == arr).all():
             return offset
@@ -92,9 +103,10 @@ def get_downsampled_plates(
     data: np.ndarray,
     subsampling: Union[
         np.ndarray,
+        Sequence[OffsetMask],
         Literal['TL', 'TR', 'BL', 'BR'],
     ] = "BR",
-):
+) -> list[np.ndarray]:
     """
     The subsampling is either supplied as a generic position for all plates
     or as a list of individual positions for each plate of the dataBridge
@@ -166,8 +178,8 @@ def get_downsampled_plates(
 
 
 def get_control_position_filtered_arrays(
-    data,
-    offsets=None,
+    data: Data_Bridge | np.ndarray | Sequence[np.ndarray | FilterArray | None],
+    offsets: Sequence[OffsetMask] | np.ndarray | None = None,
     fill_value: float = np.nan,
 ) -> np.ndarray:
 
@@ -186,15 +198,6 @@ def get_control_position_filtered_arrays(
     """
     if isinstance(data, Data_Bridge):
         data = data.get_as_array()
-    else:
-        for i, d in enumerate(data):
-            if isinstance(d, FilterArray):
-                data[i] = d.masked(
-                    Filter.UndecidedProblem,
-                    Filter.BadData,
-                    Filter.Empty,
-                ).filled()
-
     n_plates = len(data)
     out = []
 
@@ -202,7 +205,13 @@ def get_control_position_filtered_arrays(
         offsets = [Offsets.LowerRight() for _ in range(n_plates)]
 
     for id_plate in range(n_plates):
-        new_plate = data[id_plate].copy()
+        plate = data[id_plate]
+        if plate is None:
+            out.append(None)
+            continue
+        if isinstance(plate, FilterArray):
+            plate = plate.masked(Filter.UndecidedProblem, Filter.BadData, Filter.Empty).filled()
+        new_plate = plate.copy()
         out.append(new_plate)
         plate_offset = offsets[id_plate]
         filt = np.tile(
@@ -218,7 +227,9 @@ def get_control_position_filtered_arrays(
     return np.array(out)
 
 
-def _get_positions(data, offsets):
+def _get_positions(
+    data: np.ndarray | Sequence[np.ndarray], offsets: Sequence[OffsetMask] | np.ndarray
+) -> list[tuple[np.ndarray, ...]]:
     out = []
     for id_plate, plate in enumerate(data):
         offset = offsets[id_plate]
@@ -234,7 +245,10 @@ def _get_positions(data, offsets):
     return out
 
 
-def get_control_position_coordinates(data, offsets=None):
+def get_control_position_coordinates(
+    data: np.ndarray | Sequence[np.ndarray],
+    offsets: Sequence[OffsetMask] | np.ndarray | None = None,
+) -> list[tuple[np.ndarray, ...]]:
     """Returns list of tuples that emulates the results of running np.where
 
     Args:
@@ -249,7 +263,10 @@ def get_control_position_coordinates(data, offsets=None):
     return _get_positions(data, offsets)
 
 
-def get_experiment_positions_coordinates(data, offsets=None):
+def get_experiment_positions_coordinates(
+    data: np.ndarray | Sequence[np.ndarray],
+    offsets: Sequence[OffsetMask] | np.ndarray | None = None,
+) -> list[tuple[np.ndarray, ...]]:
     if offsets is None:
         offsets = [Offsets.LowerRight() for _ in range(len(data))]
     experiment_positions_offsets = [k == np.False_ for k in offsets]
@@ -257,12 +274,12 @@ def get_experiment_positions_coordinates(data, offsets=None):
 
 
 def get_coordinate_filtered(
-    data,
-    coordinates,
-    measure=1,
-    require_finite=True,
-    require_correlated=False,
-):
+    data: Data_Bridge | np.ndarray,
+    coordinates: Sequence[tuple[np.ndarray, ...]],
+    measure: int = 1,
+    require_finite: bool = True,
+    require_correlated: bool = False,
+) -> np.ndarray:
     if isinstance(data, Data_Bridge):
         data = data.get_as_array()
 
@@ -284,7 +301,9 @@ def get_coordinate_filtered(
     return filtered
 
 
-def get_center_transformed_control_positions(control_pos_coordinates, data):
+def get_center_transformed_control_positions(
+    control_pos_coordinates: Sequence[tuple[np.ndarray, ...]], data: Data_Bridge | np.ndarray
+) -> list[tuple[np.ndarray, np.ndarray]]:
     """Remaps coordinates so they are relative to the plates' center
 
     Args:
@@ -301,7 +320,7 @@ def get_center_transformed_control_positions(control_pos_coordinates, data):
         data = data.get_as_array()
 
     for id_plate, plate in enumerate(control_pos_coordinates):
-        center = data[id_plate].shape[:2] / 2.0
+        center = np.asarray(data[id_plate].shape[:2]) / 2.0
         center_transformed.append(
             (plate[0] - center[0],  plate[1] - center[1]),
         )
@@ -312,7 +331,7 @@ def get_center_transformed_control_positions(control_pos_coordinates, data):
 def get_control_positions_average(
     control_pos_data_array: np.ndarray,
     overwrite_experiment_values: float = np.nan,
-    average_method: Callable = mid50_mean,
+    average_method: Callable[[np.ndarray], float] = mid50_mean,
 ) -> np.ndarray:
     """Returns the average per measure of each measurement type for
     the control positions. Default is to return the mean of the
@@ -330,7 +349,7 @@ def get_control_positions_average(
     plate_control_averages = []
 
     for plate in control_pos_data_array:
-        measurement_vector: list[np.ndarray] = []
+        measurement_vector: list[float] = []
         plate_control_averages.append(measurement_vector)
 
         for id_measurement in range(plate.shape[2]):
@@ -365,11 +384,11 @@ def get_control_positions_average(
 
 def get_normalisation_surface(
     control_positions_filtered_data: np.ndarray,
-    control_position_coordinates=None,
+    control_position_coordinates: Sequence[tuple[np.ndarray, ...]] | None = None,
     norm_sequence: Sequence[str] = ('cubic', 'linear', 'nearest'),
     use_accumulated: bool = False,
-    fill_value=np.nan,
-    offsets=None,
+    fill_value: float = np.nan,
+    offsets: Sequence[OffsetMask] | np.ndarray | None = None,
     apply_median_smoothing_kernel: Optional[tuple[int, int]] = None,
     apply_gaussian_smoothing_sigma: Optional[float] = None,
 ) -> np.ndarray:
@@ -413,7 +432,7 @@ def get_normalisation_surface(
             Omitted if `None`.
     """
 
-    def get_stripped_invalid_points(selector) -> tuple[np.ndarray, ...]:
+    def get_stripped_invalid_points(selector: np.ndarray) -> tuple[np.ndarray, ...]:
         return tuple(map(
             np.array,
             list(
@@ -425,7 +444,7 @@ def get_normalisation_surface(
             )
         ))
 
-    out: list[Optional[np.ndarray[Any, Any]]] = []
+    out: list[Optional[np.ndarray]] = []
     n_plates = len(control_positions_filtered_data)
 
     if control_position_coordinates is None:
@@ -542,7 +561,7 @@ def get_normalisation_surface(
 
 
 def apply_outlier_filter(
-    data: np.ndarray,
+    data: np.ndarray | Sequence[np.ndarray],
     median_filter_size: Optional[tuple[int, ...]] = (3, 3),
     measure: Optional[int] = None,
     k: float = 2.0,
@@ -569,7 +588,7 @@ def apply_outlier_filter(
         max_iterations:   Maximum number of iterations filter may be applied
     """
 
-    def nan_filler(item):
+    def nan_filler(item: np.ndarray) -> float:
         if np.isnan(item[kernel_center]):
             return np.median(item[np.isfinite(item)])
         else:
@@ -693,7 +712,7 @@ def apply_sobel_filert(
     data: np.ndarray,
     measure: int = 1,
     threshold: float = 1,
-    **kwargs,
+    **kwargs: object,
 ) -> None:
     """Applies a Sobel filter to the arrays and then compares this to a
     threshold setting all positions greater than said absolute threshold to
@@ -724,7 +743,7 @@ def apply_laplace_filter(
     data: np.ndarray,
     measure: int = 1,
     threshold: float = 1,
-    **kwargs,
+    **kwargs: object,
 ) -> None:
     """Applies a Laplace filter to the arrays and then compares the absolute
     values of those to a threshold, discarding those exceeding it.
@@ -750,7 +769,7 @@ def apply_gauss_smoothing(
     data: np.ndarray,
     measure: int = 1,
     sigma: float = 3.5,
-    **kwargs,
+    **kwargs: object,
 ) -> None:
     """Applies a Gaussian Smoothing filter to the values of a plate (or norm
     surface).
@@ -778,7 +797,7 @@ def apply_median_smoothing(
     data: np.ndarray,
     measure: int = 1,
     filter_shape: tuple[int, int] = (3, 3),
-    **kwargs,
+    **kwargs: object,
 ) -> None:
     if 'mode' not in kwargs:
         kwargs['mode'] = 'nearest'
@@ -817,17 +836,17 @@ def apply_sigma_filter(data: np.ndarray, sigma: float = 3) -> None:
 
 
 def initial_plate_transform(
-    ipv,
-    flex_scaling_vector,
-    magnitude_scaling_vector,
-):
+    ipv: np.ndarray,
+    flex_scaling_vector: np.ndarray | float,
+    magnitude_scaling_vector: np.ndarray | float,
+) -> np.ndarray:
     return (
         magnitude_scaling_vector
         * (flex_scaling_vector * (ipv - ipv[np.isfinite(ipv)].mean()))
     )
 
 
-def ipv_residue(scaling_params, ipv, gt):
+def ipv_residue(scaling_params: np.ndarray, ipv: np.ndarray, gt: np.ndarray) -> np.ndarray:
     ip_flex = scaling_params[: scaling_params.size // 2]
     ip_scale = scaling_params[scaling_params.size // 2:]
     ret = np.array(
@@ -846,7 +865,7 @@ def ipv_residue(scaling_params, ipv, gt):
 def norm_by_log2_diff(
     plate: np.ndarray,
     surface: np.ndarray,
-    **kwargs,
+    **kwargs: object,
 ) -> np.ndarray:
     return np.log2(plate) - np.log2(surface)
 
@@ -854,7 +873,7 @@ def norm_by_log2_diff(
 def norm_by_diff(
     plate: np.ndarray,
     surface: np.ndarray,
-    **kwargs,
+    **kwargs: object,
 ) -> np.ndarray:
     return plate - surface
 
@@ -862,16 +881,18 @@ def norm_by_diff(
 def norm_by_signal_to_noise(
     plate: np.ndarray,
     surface: np.ndarray,
-    std: float,
-    **kwargs,
+    std: float | None,
+    **kwargs: object,
 ) -> np.ndarray:
+    if std is None:
+        raise ValueError("Signal-to-noise normalization requires a reference standard deviation")
     return (plate - surface) / std
 
 
 def norm_by_log2_diff_corr_scaled(
     plate: np.ndarray,
     surface: np.ndarray,
-    **kwargs,
+    **kwargs: object,
 ) -> np.ndarray:
     plate = np.log2(plate)
     surface = np.log2(surface)
@@ -883,13 +904,42 @@ def norm_by_log2_diff_corr_scaled(
     )
 
 
+@overload
 def get_normalized_data(
-    data: Optional[np.ndarray],
-    offsets=None,
-    method: Callable = norm_by_log2_diff,
+    data: None,
+    offsets: Sequence[OffsetMask] | np.ndarray | None = None,
+    method: NormalizePlate = norm_by_log2_diff,
+) -> None: ...
+
+
+@overload
+def get_normalized_data(
+    data: PlateData,
+    offsets: Sequence[OffsetMask] | np.ndarray | None = None,
+    method: NormalizePlate = norm_by_log2_diff,
+) -> np.ndarray: ...
+
+
+def get_normalized_data(
+    data: PlateData | None,
+    offsets: Sequence[OffsetMask] | np.ndarray | None = None,
+    method: NormalizePlate = norm_by_log2_diff,
 ) -> Optional[np.ndarray]:
     if data is None:
         return None
+
+    if offsets is None:
+        offsets = [Offsets.LowerRight() for _ in range(len(data))]
+    if any(plate is None for plate in data):
+        # A missing plate occupies its original slot in saved projects. Each
+        # reference surface is fitted only to measurements from its own plate.
+        normalized = np.empty(len(data), dtype=object)
+        for index, plate in enumerate(data):
+            if plate is not None:
+                normalized[index] = get_normalized_data(
+                    [plate], [offsets[index]], method=method,
+                )[0]
+        return normalized
 
     surface = get_control_position_filtered_arrays(data, offsets=offsets)
 
@@ -914,7 +964,11 @@ def get_normalized_data(
     return normalisation(data, surface, method=method, std=std)
 
 
-def get_reference_positions(data: np.ndarray, offsets, outlier_filter=True):
+def get_reference_positions(
+    data: np.ndarray | Sequence[np.ndarray | FilterArray],
+    offsets: Sequence[OffsetMask] | np.ndarray,
+    outlier_filter: bool = True,
+) -> list[np.ndarray]:
     surface = get_control_position_filtered_arrays(data, offsets=offsets)
     pre_surface = get_downsampled_plates(surface, offsets)
     if outlier_filter:
@@ -923,11 +977,11 @@ def get_reference_positions(data: np.ndarray, offsets, outlier_filter=True):
 
 
 def normalisation(
-    data: np.ndarray,
+    data: PlateData,
     norm_surface: np.ndarray,
-    method: Callable = norm_by_log2_diff,
+    method: NormalizePlate = norm_by_log2_diff,
     std: tuple[Optional[float], ...] = (None,),
-):
+) -> np.ndarray:
     normed_data: list[Optional[np.ndarray]] = []
     if isinstance(data, Data_Bridge):
         data = data.get_as_array()

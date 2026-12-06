@@ -1,22 +1,19 @@
-from typing import cast
 import scanomatic.models.rpc_job_models as rpc_job_models
 from scanomatic.generics.abstract_model_factory import AbstractModelFactory
 from scanomatic.generics.model import Model
 from scanomatic.models.analysis_model import AnalysisModel
 from scanomatic.models.compile_project_model import CompileInstructionsModel
 from scanomatic.models.factories.analysis_factories import AnalysisModelFactory
-from scanomatic.models.factories.compile_project_factory import (
-    CompileProjectFactory
-)
+from scanomatic.models.factories.compile_project_factory import CompileProjectFactory
 from scanomatic.models.factories.features_factory import FeaturesFactory
 from scanomatic.models.factories.scanning_factory import (
     ScanningModel,
-    ScanningModelFactory
+    ScanningModelFactory,
 )
 from scanomatic.models.features_model import FeaturesModel
 
 
-class RPC_Job_Model_Factory(AbstractModelFactory):
+class RPC_Job_Model_Factory(AbstractModelFactory[rpc_job_models.RPCjobModel]):
     MODEL = rpc_job_models.RPCjobModel
     _SUB_FACTORIES = {
         ScanningModel: ScanningModelFactory,
@@ -32,13 +29,6 @@ class RPC_Job_Model_Factory(AbstractModelFactory):
         'content_model': Model,
         'pid': int,
     }
-
-    @classmethod
-    def create(cls, **settings) -> rpc_job_models.RPCjobModel:
-        return cast(
-            rpc_job_models.RPCjobModel,
-            super(RPC_Job_Model_Factory, cls).create(**settings),
-        )
 
     @classmethod
     def is_same_job(

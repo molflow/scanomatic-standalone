@@ -1,74 +1,87 @@
 import os
 import socket
 import time
+from collections.abc import Callable, Mapping
+from multiprocessing.connection import Connection
 from subprocess import Popen
 from threading import Thread
-from typing import Any, Optional, Sequence, Union
+from typing import Optional, Self, Sequence, Union
 
 import numpy as np
+from pydantic import StrictStr, TypeAdapter, ValidationError
 
 import scanomatic.generics.decorators as decorators
-from scanomatic.io.logger import get_logger
 import scanomatic.io.rpc_client as rpc_client
 import scanomatic.models.rpc_job_models as rpc_job_models
 from scanomatic.io import mail
 from scanomatic.io.app_config import Config as AppConfig
+from scanomatic.io.logger import get_logger
+from scanomatic.models.analysis_model import AnalysisModel
+from scanomatic.models.compile_project_model import CompileInstructionsModel
+from scanomatic.models.features_model import FeaturesModel
+from scanomatic.models.scanning_model import ScanningModel
+
+_PipeMessage = tuple[StrictStr, tuple[object, ...], dict[StrictStr, object]]
+_PIPE_MESSAGE = TypeAdapter(_PipeMessage)
+_REMOTE_CALLS = TypeAdapter(tuple[StrictStr, ...])
+_Handler = Callable[..., object]
+_MailModel = AnalysisModel | CompileInstructionsModel | FeaturesModel | ScanningModel
 
 
 class _PipeEffector:
 
     REQUEST_ALLOWED = "__ALLOWED_CALLS__"
 
-    def __init__(self, pipe, loggerName="Pipe effector"):
+    def __init__(self, pipe: Connection, loggerName: str = "Pipe effector") -> None:
 
         self._logger = get_logger(loggerName)
 
         # The actual communications object
-        self._pipe = pipe
+        self._pipe: Connection = pipe
 
         # Calls this side accepts
-        self._allowedCalls: dict = {}
+        self._allowedCalls: dict[str, _Handler] = {}
 
         # Calls that the other side will accept according to other side
-        self._allowedRemoteCalls = None
+        self._allowedRemoteCalls: tuple[str, ...] | None = None
 
         # Flag indicating if other side is missing
         self._hasContact = True
 
         # Sends that faild get stored here
-        self._sendBuffer = []
+        self._sendBuffer: list[_PipeMessage] = []
 
         # Calls that should trigger special reaction if pipe is not working
         # Reaction will depend on if server or client side
-        self._failVunerableCalls: tuple[Any, ...] = tuple()
+        self._failVunerableCalls: tuple[str, ...] = ()
 
         self._pid = os.getpid()
 
     @property
-    def status(self) -> dict:
+    def status(self) -> dict[str, object]:
         return {}
 
-    def setFailVunerableCalls(self, *calls):
+    def setFailVunerableCalls(self, *calls: str) -> None:
         self._failVunerableCalls = calls
 
-    def setAllowedCalls(self, allowedCalls: dict):
+    def setAllowedCalls(self, allowedCalls: dict[str, _Handler]) -> None:
         """Allowed Calls must be iterable with a get item function
         that understands strings"""
         self._allowedCalls = allowedCalls
         self._sendOwnAllowedKeys()
 
-    def add_allowed_calls(self, additional_calls):
+    def add_allowed_calls(self, additional_calls: Mapping[str, _Handler]) -> None:
         self._allowedCalls.update(additional_calls)
         self._sendOwnAllowedKeys()
 
-    def _sendOwnAllowedKeys(self):
+    def _sendOwnAllowedKeys(self) -> None:
         self._logger.info("Informing other side of pipe about my allowed calls")
         self.send(
             self.REQUEST_ALLOWED,
             *list(self._allowedCalls.keys()),
         )
 
-    def poll(self):
+    def poll(self) -> None:
         while self._hasContact and self._pipe.poll():
             response = None
             try:
@@ -81,11 +94,12 @@ class _PipeEffector:
             self._logger.debug("Pipe recieved {0}".format(dataRecvd))
 
             try:
-                request, args, kwargs = dataRecvd
-            except (IndexError, TypeError):
+                request, args, kwargs = _PIPE_MESSAGE.validate_python(dataRecvd)
+            except ValidationError:
                 self._logger.exception(
-                    f"Recieved a malformed data package '{dataRecvd}'",
+                    f"Received a malformed data package '{dataRecvd}'",
                 )
+                continue
 
             if request == self.REQUEST_ALLOWED:
                 self._logger.info(
@@ -94,13 +108,15 @@ class _PipeEffector:
                     )
                 )
                 if self._allowedRemoteCalls is None:
+                    try:
+                        remote_calls = _REMOTE_CALLS.validate_python(args)
+                    except ValidationError:
+                        self._logger.warning("Invalid remote call names %r", args)
+                        continue
                     self._sendOwnAllowedKeys()
-                    self._allowedRemoteCalls = args
+                    self._allowedRemoteCalls = remote_calls
             else:
-                if self._allowedCalls is None:
-                    self._logger.info("No allowed calls")
-                    self._sendOwnAllowedKeys()
-                elif request in self._allowedCalls:
+                if request in self._allowedCalls:
                     response = self._allowedCalls[request](*args, **kwargs)
                 else:
                     self._logger.warning(
@@ -113,32 +129,20 @@ class _PipeEffector:
                     )
 
             try:
-                if response not in (None, True, False):
-                    if (
-                        isinstance(response, dict)
-                        and request == "status"
-                    ):
-                        self.send(request, **response)
-                        self._logger.info("Sent status response {0}".format(
-                            response,
-                        ))
-                    elif (
-                        isinstance(response, list)
-                        or isinstance(response, tuple)
-                        or isinstance(response, np.ndarray)
-                    ):
-                        self.send(response[0], *response[1], **response[2])
-                        self._logger.info("Sent response {0}".format(response))
-
+                if isinstance(response, dict) and request == "status":
+                    response = (request, (), response)
+                if isinstance(response, (list, tuple, np.ndarray)):
+                    call, positional, keywords = _PIPE_MESSAGE.validate_python(response)
+                    self.send(call, *positional, **keywords)
+                    self._logger.info("Sent response %s", response)
                 else:
                     self._logger.debug("No response to request")
-
             except Exception:
                 self._logger.exception(
                     f"Could not send response '{response}'",
                 )
 
-    def _failSend(self, callName: str, *args, **kwargs) -> bool:
+    def _failSend(self, callName: str, *args: object, **kwargs: object) -> bool:
         """Stores send request in buffer to be sent upon new connection
 
         If `callName` exists in buffer, it is replaced by the newer send
@@ -168,12 +172,12 @@ class _PipeEffector:
         self._sendBuffer.append((callName, args, kwargs))
         return True
 
-    def send(self, callName, *args, **kwargs):
+    def send(self, callName: str, *args: object, **kwargs: object) -> bool:
         if self._hasContact and self._sendBuffer:
             while self._sendBuffer:
                 cN, a, kw = self._sendBuffer.pop()
                 if not self._send(cN, *a, **kw) and not self._hasContact:
-                    self._failSend(cN, a, kw)
+                    self._failSend(cN, *a, **kw)
                     break
 
         success = self._send(callName, *args, **kwargs)
@@ -181,7 +185,7 @@ class _PipeEffector:
             self._failSend(callName, *args, **kwargs)
         return success
 
-    def _send(self, callName, *args, **kwargs) -> bool:
+    def _send(self, callName: str, *args: object, **kwargs: object) -> bool:
         if (
             self._allowedRemoteCalls is None
             or callName == self.REQUEST_ALLOWED
@@ -206,34 +210,38 @@ class _PipeEffector:
 
 
 class ParentPipeEffector(_PipeEffector):
-    def __init__(self, pipe):
+    def __init__(self, pipe: Connection) -> None:
         super(ParentPipeEffector, self).__init__(
             pipe,
             loggerName="Parent Pipe Effector",
         )
 
-        self._status = {'pid': self._pid}
+        self._status: dict[str, object] = {'pid': self._pid}
         self._allowedCalls['status'] = self._setStatus
 
     @property
-    def status(self) -> dict:
+    def status(self) -> dict[str, object]:
         return self._status
 
-    def _setStatus(self, *args, **kwargs):
+    def _setStatus(self, *args: object, **kwargs: object) -> None:
         if 'pid' not in kwargs:
             kwargs['pid'] = self._pid
         self._status = kwargs
 
 
 class ChildPipeEffector(_PipeEffector):
-    def __init__(self, pipe, procEffector: Optional["ProcessEffector"] = None):
+    def __init__(
+        self,
+        pipe: Connection,
+        procEffector: Optional["ProcessEffector"] = None,
+    ) -> None:
         super(ChildPipeEffector, self).__init__(
             pipe,
             loggerName="Child Pipe Effector",
         )
-        if procEffector is None:
-            self._allowedCalls = {}
-        self.procEffector: Optional["ProcessEffector"] = procEffector
+        self._procEffector: Optional["ProcessEffector"] = None
+        if procEffector is not None:
+            self.procEffector = procEffector
 
     @property
     def keepAlive(self) -> bool:
@@ -242,7 +250,7 @@ class ChildPipeEffector(_PipeEffector):
             else self._procEffector.keep_alive
         )
 
-    def _failSend(self, callName, *args, **kwargs) -> bool:
+    def _failSend(self, callName: str, *args: object, **kwargs: object) -> bool:
         # Not loose calls
         super(ChildPipeEffector, self)._failSend(callName, *args, **kwargs)
 
@@ -262,7 +270,7 @@ class ChildPipeEffector(_PipeEffector):
                     os.getpid(),
                 )
 
-                if (pipe is False):
+                if not isinstance(pipe, Connection):
                     self._logger.critical(
                         "Server refused to acknowledge me, "
                         "nothing left to do but die"
@@ -281,13 +289,13 @@ class ChildPipeEffector(_PipeEffector):
         return self._procEffector
 
     @procEffector.setter
-    def procEffector(self, procEffector: "ProcessEffector"):
+    def procEffector(self, procEffector: "ProcessEffector") -> None:
         self._procEffector = procEffector
         self.setAllowedCalls(procEffector.allow_calls)
         self.setFailVunerableCalls(*procEffector.fail_vunerable_calls)
         procEffector.pipe_effector = self
 
-    def sendStatus(self, status):
+    def sendStatus(self, status: Mapping[str, object]) -> None:
         self.send('status', **status)
 
 
@@ -300,7 +308,7 @@ class ProcessEffector:
         job: rpc_job_models.RPCjobModel,
         logger_name: str = "Process Effector",
         logging_target: Optional[str] = None,
-    ):
+    ) -> None:
 
         self._job = job
         self._job_label = job.id
@@ -309,11 +317,11 @@ class ProcessEffector:
             if logging_target is not None
             else get_logger(logger_name)
         )
-        self._fail_vunerable_calls: tuple[Any, ...] = tuple()
+        self._fail_vunerable_calls: tuple[str, ...] = ()
 
-        self._specific_statuses: dict[str, Any] = {}
+        self._specific_statuses: dict[str, str] = {}
 
-        self._allowed_calls = {
+        self._allowed_calls: dict[str, _Handler] = {
             'pause': self.pause,
             'resume': self.resume,
             'setup': self.setup,
@@ -344,7 +352,12 @@ class ProcessEffector:
         remove: Optional[str] = None,
     ) -> bool:
         sep = ', '
-        emails: list[str] = self._job.content_model.email.split(sep)
+        model = self._job.content_model
+        if not isinstance(model, (
+            AnalysisModel, CompileInstructionsModel, FeaturesModel, ScanningModel,
+        )):
+            return False
+        emails = model.email.split(sep)
         if add is not None:
             try:
                 if isinstance(add, str):
@@ -354,7 +367,7 @@ class ProcessEffector:
                     for new_mail in add:
                         if new_mail not in emails:
                             emails.append(new_mail)
-                self._job.content_model.email = sep.join(emails)
+                model.email = sep.join(emails)
 
             except TypeError:
                 return False
@@ -362,14 +375,14 @@ class ProcessEffector:
         elif remove is not None:
             try:
                 emails.remove(remove)
-                self._job.content_model.email = sep.join(emails)
+                model.email = sep.join(emails)
             except (ValueError, AttributeError, TypeError):
                 return False
             return True
         return False
 
     @property
-    def label(self):
+    def label(self) -> str | None:
         return self._job_label
 
     @property
@@ -382,7 +395,7 @@ class ProcessEffector:
         return self._pipe_effector
 
     @pipe_effector.setter
-    def pipe_effector(self, value: Optional[ChildPipeEffector]):
+    def pipe_effector(self, value: Optional[ChildPipeEffector]) -> None:
         if value is None or isinstance(value, ChildPipeEffector):
             self._pipe_effector = value
 
@@ -398,20 +411,20 @@ class ProcessEffector:
         return -1.
 
     @property
-    def fail_vunerable_calls(self):
+    def fail_vunerable_calls(self) -> tuple[str, ...]:
         return self._fail_vunerable_calls
 
     @property
-    def keep_alive(self):
+    def keep_alive(self) -> bool:
         return not self._started and not self._stopping or self._running
 
-    def pause(self, *args, **kwargs):
+    def pause(self, *args: object, **kwargs: object) -> None:
         self._paused = True
 
-    def resume(self, *args, **kwargs):
+    def resume(self, *args: object, **kwargs: object) -> None:
         self._paused = False
 
-    def setup(self, job):
+    def setup(self, job: str) -> bool | None:
         self._logger.warning(
             "Setup is not overwritten, job info ({0}) lost.".format(job),
         )
@@ -424,7 +437,7 @@ class ProcessEffector:
             return True
         return False
 
-    def status(self, *args, **kwargs) -> dict:
+    def status(self, *args: object, **kwargs: object) -> dict[str, object]:
         return dict(
             [
                 ('id', self._job.id),
@@ -445,7 +458,7 @@ class ProcessEffector:
             ],
         )
 
-    def stop(self, *args, **kwargs):
+    def stop(self, *args: object, **kwargs: object) -> None:
         self._stopping = True
 
     @decorators.type_lock
@@ -459,10 +472,10 @@ class ProcessEffector:
         self._messages.append(msg)
 
     @property
-    def allow_calls(self):
+    def allow_calls(self) -> dict[str, _Handler]:
         return self._allowed_calls
 
-    def __iter__(self):
+    def __iter__(self) -> Self:
         return self
 
     def __next__(self) -> bool:
@@ -478,9 +491,9 @@ class ProcessEffector:
             raise StopIteration
         return True
 
-    def _mail(self, title_template, message_template, data_model):
+    def _mail(self, title_template: str, message_template: str, data_model: _MailModel) -> None:
 
-        def _do_mail(title, message, model):
+        def _do_mail(title: str, message: str, model: _MailModel) -> None:
 
             try:
                 if not model.email:

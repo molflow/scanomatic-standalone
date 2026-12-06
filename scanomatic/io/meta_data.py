@@ -1,5 +1,7 @@
 import csv
-from typing import Iterator, Optional, Union, cast
+from collections.abc import Sequence
+from math import prod
+from typing import Iterator, Optional, Union
 
 import numpy as np
 import pandas as pd
@@ -10,17 +12,17 @@ from scanomatic.io.logger import get_logger
 class DataLoader:
     _SUFFIXES: tuple[str, ...] = tuple()
 
-    def __init__(self, path):
+    def __init__(self, path: str) -> None:
         self._logger = get_logger("MetaDataLoader")
         self._path = path
         self._sheet = -1
-        self._entries = []
-        self._row_iterators = []
-        self._columns = []
-        self._sheet_names = []
-        self._headers: list[Optional[str]] = []
+        self._entries: list[int] = []
+        self._row_iterators: list[Iterator[list[object]]] = []
+        self._columns: list[int] = []
+        self._sheet_names: list[str] = []
+        self._headers: list[list[object] | None] = []
 
-    def _reset(self):
+    def _reset(self) -> None:
 
         self._sheet = -1
         self._columns = []
@@ -30,7 +32,7 @@ class DataLoader:
         self._headers = []
 
     @property
-    def rows(self):
+    def rows(self) -> int:
 
         return self._entries[self._sheet]
 
@@ -38,27 +40,16 @@ class DataLoader:
 
         return self._sheet_names[sheet_index]
 
-    def get_next(self):
+    def get_next(self) -> Iterator[list[object]]:
+        yield from self._row_iterators[self._sheet]
 
-        for row in self._row_iterators[self._sheet]:
-            yield self._get_next_row(row)
-
-    @staticmethod
-    def _get_next_row(row):
-        raise NotImplementedError
-
-    def _get_empty_headers(self):
-        return [None for _ in range(self._columns[self._sheet])]
-
-    def get_headers(self, plate_size: int):
+    def get_headers(self, plate_size: int) -> list[object] | None:
 
         if self._headers[self._sheet] is None:
             if self.sheet_is_valid_with_headers(plate_size):
-                self._headers[self._sheet] = self._get_next_row(
-                    next(self._row_iterators[self._sheet]),
-                )
+                self._headers[self._sheet] = next(self._row_iterators[self._sheet])
             elif self.sheet_is_valid_without_headers(plate_size):
-                self._headers[self._sheet] = self._get_empty_headers()
+                self._headers[self._sheet] = [None] * self._columns[self._sheet]
 
         return self._headers[self._sheet]
 
@@ -100,13 +91,15 @@ class DataLoader:
 
     def sheet_is_valid_with_headers(self, plate_size: int) -> bool:
         return (
-            plate_size % (self._entries[self._sheet] - 1) == 0
+            self._entries[self._sheet] > 1
+            and plate_size % (self._entries[self._sheet] - 1) == 0
             and (plate_size / (self._entries[self._sheet] - 1)) % 4 == 1
         )
 
     def sheet_is_valid_without_headers(self, plate_size: int) -> bool:
         return (
-            plate_size % self._entries[self._sheet] == 0
+            self._entries[self._sheet] > 0
+            and plate_size % self._entries[self._sheet] == 0
             and plate_size / self._entries[self._sheet] % 4 == 1
         )
 
@@ -123,7 +116,7 @@ class ExcelLoader(DataLoader):
 
     _SUFFIXES = ('xls', 'xlsx')
 
-    def __init__(self, path):
+    def __init__(self, path: str) -> None:
 
         super(ExcelLoader, self).__init__(path)
         self._data = []
@@ -135,7 +128,7 @@ class ExcelLoader(DataLoader):
         self._reset()
         doc = pd.ExcelFile(self._path)
         for n in doc.sheet_names:
-            self._sheet_names.append(n)
+            self._sheet_names.append(str(n))
             self._load_sheet(doc.parse(n, header=None).fillna(value=''))
 
     def _load_sheet(self, df: pd.DataFrame) -> None:
@@ -143,18 +136,14 @@ class ExcelLoader(DataLoader):
         self._entries.append(df.shape[0])
         self._columns.append(df.shape[1])
         self._headers.append(None)
-        self._row_iterators.append(df.iterrows())
-
-    @staticmethod
-    def _get_next_row(row):
-        return row[1].tolist()
+        self._row_iterators.append(row.tolist() for _, row in df.iterrows())
 
 
 class CSVLoader(DataLoader):
 
     _SUFFIXES = ("csv", "tsv", "tab", "txt")
 
-    def __init__(self, path):
+    def __init__(self, path: str) -> None:
         super(CSVLoader, self).__init__(path)
         self._load()
 
@@ -164,22 +153,18 @@ class CSVLoader(DataLoader):
             raw_data = fh.readlines()
 
         dialect = csv.Sniffer().sniff(raw_data[0])
-        data = list(csv.reader(raw_data, dialect=dialect))
+        data: list[list[object]] = [list(row) for row in csv.reader(raw_data, dialect=dialect)]
         self._columns.append(max(len(row) for row in data))
         self._entries.append(len(data))
         self._headers.append(None)
-        self._row_iterators.append((row for row in data))
-
-    @staticmethod
-    def _get_next_row(row):
-        return row
+        self._row_iterators.append(iter(data))
 
 
 class MetaData2:
 
     _LOADERS = (ExcelLoader, CSVLoader)
 
-    def __init__(self, plate_shapes, *paths):
+    def __init__(self, plate_shapes: Sequence[Sequence[int] | None], *paths: str) -> None:
 
         self._logger = get_logger("MetaData")
         self._plate_shapes = plate_shapes
@@ -189,7 +174,7 @@ class MetaData2:
             for shape in plate_shapes
         )
 
-        self._headers: list[Optional[list[str]]] = [
+        self._headers: list[list[object] | None] = [
             None for _ in plate_shapes
         ]
         self._loading_plate = 0
@@ -201,14 +186,20 @@ class MetaData2:
         if not self.loaded:
             self._logger.warning("Not enough meta-data to fill all plates")
 
-    def __call__(self, plate, outer, inner):
-        return self._data[plate][outer, inner]
+    def __call__(self, plate: int, outer: int, inner: int) -> list[object]:
+        data = self._data[plate]
+        if data is None:
+            raise IndexError(f"No data for plate {plate}")
+        return data[outer, inner]
 
-    def __getitem__(self, plate):
-        return self._data[plate].tolist()
+    def __getitem__(self, plate: int) -> list[list[list[object]]]:
+        data = self._data[plate]
+        if data is None:
+            raise IndexError(f"No data for plate {plate}")
+        return data.tolist()
 
-    def __eq__(self, other):
-        if hasattr(other, "shapes") and self.shapes != other.shapes:
+    def __eq__(self, other: object) -> bool:
+        if not isinstance(other, MetaData2) or self.shapes != other.shapes:
             return False
 
         for plate, outer, inner in self.generate_coordinates():
@@ -217,29 +208,32 @@ class MetaData2:
                 return False
         return True
 
-    def __getstate__(self):
+    def __getstate__(self) -> dict[str, object]:
         return {k: v for k, v in self.__dict__.items() if k != "_logger"}
 
-    def __setstate__(self, state):
+    def __setstate__(self, state: dict[str, object]) -> None:
         self.__dict__.update(state)
 
     def get_column_index_from_all_plates(
         self,
-        index,
-    ) -> list[list[list[list]]]:
-        plates: list[list[list[list]]] = []
-        for id_plate, (outers, inners) in enumerate(self._plate_shapes):
-            plate: list[list[list]] = []
+        index: int,
+    ) -> list[list[list[object]]]:
+        plates: list[list[list[object]]] = []
+        for id_plate, shape in enumerate(self._plate_shapes):
+            plate: list[list[object]] = []
             plates.append(plate)
+            if shape is None:
+                continue
+            outers, inners = shape
             for id_outer in range(outers):
-                data: list[list] = []
+                data: list[object] = []
                 plate.append(data)
 
                 for id_inner in range(inners):
                     data.append(self(id_plate, id_outer, id_inner)[index])
         return plates
 
-    def get_header_row(self, plate: int) -> Optional[list[str]]:
+    def get_header_row(self, plate: int) -> list[object] | None:
         """
         Args:
             plate: Plate index
@@ -249,7 +243,7 @@ class MetaData2:
         return self._headers[plate]
 
     @property
-    def shapes(self) -> list[np.ndarray]:
+    def shapes(self) -> Sequence[Sequence[int] | None]:
         return self._plate_shapes
 
     @property
@@ -261,14 +255,14 @@ class MetaData2:
         return len(self._loading_offset) == 0
 
     @staticmethod
-    def _get_loader(path):
+    def _get_loader(path: str) -> DataLoader | None:
         for loader in MetaData2._LOADERS:
             if loader.can_load(path):
                 return loader(path)
 
         return None
 
-    def _load(self, *paths) -> None:
+    def _load(self, *paths: str) -> None:
         for path in paths:
 
             if self.loaded:
@@ -291,7 +285,7 @@ class MetaData2:
 
                 headers = loader.get_headers(size)
 
-                if not self._has_matching_headers(headers):
+                if headers is None or not self._has_matching_headers(headers):
                     self._logger.warning(
                         "Sheet {0} ({1}) of {2} headers don't match {3} != {4}".format(  # noqa: E501
                             loader.get_sheet_name(sheet_id),
@@ -321,7 +315,8 @@ class MetaData2:
                 size = self._get_sought_size()
 
     def _get_sought_size(self) -> int:
-        size = np.prod(self._plate_shapes[self._loading_plate])
+        shape = self._plate_shapes[self._loading_plate]
+        size = prod(shape) if shape is not None else 0
         return size // 4 ** len(self._loading_offset)
 
     def _update_loading_offsets(self) -> None:
@@ -339,7 +334,7 @@ class MetaData2:
 
         self._loading_offset[-1] = (outer, inner)
 
-    def _has_matching_headers(self, headers) -> bool:
+    def _has_matching_headers(self, headers: list[object]) -> bool:
         plate_header = self._headers[self._loading_plate]
         if plate_header is None:
             return True
@@ -352,7 +347,7 @@ class MetaData2:
                 a == b for a, b in zip(plate_header, headers)
             )
 
-    def _update_headers_if_needed(self, headers) -> None:
+    def _update_headers_if_needed(self, headers: list[object]) -> None:
         loading_plate = self._headers[self._loading_plate]
         if (
             loading_plate is None
@@ -360,21 +355,25 @@ class MetaData2:
         ):
             self._headers[self._loading_plate] = headers
 
-    def _update_meta_data(self, loader) -> None:
+    def _update_meta_data(self, loader: DataLoader) -> None:
         slotter = self._get_slotting_iter(loader)
+        if slotter is None:
+            raise ValueError("Metadata sheet does not fit plate dimensions")
+        plate = self._data[self._loading_plate]
+        if plate is None:
+            raise ValueError("Metadata targets a missing plate")
         for meta_data in loader.get_next():
-            cast(
-                tuple[np.ndarray],
-                self._data,
-            )[self._loading_plate][next(slotter)] = meta_data
+            plate[next(slotter)] = meta_data
 
-    def _get_slotting_iter(self, loader: DataLoader):
+    def _get_slotting_iter(self, loader: DataLoader) -> Iterator[tuple[int, int]] | None:
         """
         Returns:
             Coordinate iterator
             :rtype : iter
         """
-        def coord_lister(outer, inner, max_outer, max_inner):
+        def coord_lister(
+            outer: int, inner: int, max_outer: int, max_inner: int
+        ) -> Iterator[tuple[int, int]]:
             yield outer, inner
             inner += factor
             if inner >= max_inner:
@@ -382,19 +381,15 @@ class MetaData2:
                 outer += factor
                 if outer >= max_outer:
                     outer %= max_outer
-        plate_data = cast(
-            np.ndarray,
-            self._data[self._loading_plate],
-        )
-        plate_shape = cast(
-            np.ndarray,
-            self._plate_shapes[self._loading_plate],
-        )
+        plate_data = self._data[self._loading_plate]
+        plate_shape = self._plate_shapes[self._loading_plate]
+        if plate_data is None or plate_shape is None:
+            return None
         factor = np.log2(
             plate_data.size /
             (
                 loader.rows - loader.sheet_is_valid_with_headers(
-                    np.prod(plate_shape),
+                    prod(plate_shape),
                 )
             )
         )
@@ -404,10 +399,7 @@ class MetaData2:
 
         elif factor == 0:
             # Full plate
-            return zip(*np.unravel_index(
-                np.arange(plate_data.size),
-                plate_shape,
-            ))
+            return ((i, j) for i in range(plate_shape[0]) for j in range(plate_shape[1]))
 
         else:
             # Partial plate
@@ -431,9 +423,10 @@ class MetaData2:
 
             return coord_lister(outer, inner, max_outer, max_inner)
 
-    def get_data_from_numpy_where(self, plate, selection):
-        selection = list(zip(*selection))
-        for outer, inner in selection:
+    def get_data_from_numpy_where(
+        self, plate: int, selection: Sequence[Sequence[int] | np.ndarray]
+    ) -> Iterator[list[object]]:
+        for outer, inner in zip(*selection):
             yield self(plate, outer, inner)
 
     def find(
@@ -481,20 +474,17 @@ class MetaData2:
                 if value == data[column]:
                     yield (id_row, id_col)
 
-    def get_header_index(self, plate, header) -> int:
-        header_row = cast(
-            list[str],
-            self.get_header_row(plate),
-        )
+    def get_header_index(self, plate: int, header: str) -> int:
+        header_row = self.get_header_row(plate) or []
         for i, column_header in enumerate(header_row):
-            if column_header.lower() == header.lower():
+            if isinstance(column_header, str) and column_header.lower() == header.lower():
                 return i
         return -1
 
-    def generate_coordinates(self, plate=None):
+    def generate_coordinates(self, plate: int | None = None) -> Iterator[tuple[int, int, int]]:
         plates = (
             (i, p) for i, p in enumerate(self._plate_shapes)
-            if plate is None or i is plate
+            if plate is None or i == plate
         )
 
         for id_plate, shape in plates:

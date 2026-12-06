@@ -1,8 +1,10 @@
-from collections.abc import Sequence
-from typing import Any, Optional, SupportsFloat, SupportsInt, Union, cast
+from collections.abc import Hashable, Sequence
+from typing import Literal
 
 import matplotlib.pyplot as plt
 import numpy as np
+from matplotlib.figure import Figure
+from numpy.typing import DTypeLike
 
 from scanomatic.io.logger import get_logger
 from scanomatic.io.meta_data import MetaData2
@@ -11,13 +13,18 @@ _logger = get_logger("Strain Handler Module")
 
 _PLATE_STRING = "Plate {0}"
 
+Strain = tuple[Hashable, ...]
+Position = tuple[int, int, int]
+StrainPositions = dict[Strain, list[Position]]
+StrainStats = dict[Strain, dict[str, float | int]]
+
 
 def loadCSV2Numpy(
     path: str,
-    measure: Union[str, int, slice] = -1,
+    measure: str | int | slice = -1,
     delim: str = '\t',
-    dtype=float,
-):
+    dtype: DTypeLike = float,
+) -> np.ndarray | Literal[False] | None:
     """Loads a csv-file produced by QC as a numpy array of plates.
 
     Args:
@@ -40,14 +47,14 @@ def loadCSV2Numpy(
     """
 
     def _putInData(
-        d: dict[int, dict[tuple[int, int], list[float]]],
-        pos: Sequence[SupportsInt],
-        m: Sequence[SupportsFloat],
-    ):
+        d: dict[int, dict[tuple[int, int], np.ndarray]],
+        pos: Sequence[str],
+        m: Sequence[str],
+    ) -> None:
         plateI, xI, yI = list(map(int, pos))
         if plateI not in d:
             d[plateI] = {}
-        d[plateI][(xI, yI)] = list(map(dtype, m))
+        d[plateI][(xI, yI)] = np.asarray(m, dtype=dtype)
 
     fs = open(path, 'r')
 
@@ -75,7 +82,7 @@ def loadCSV2Numpy(
         else:
             measure = slice(measure, measure + 1)
 
-    dataDict: dict[int, dict[tuple[int, int], list[float]]] = {}
+    dataDict: dict[int, dict[tuple[int, int], np.ndarray]] = {}
     rowLength = 0
     for row in fs:
 
@@ -83,8 +90,8 @@ def loadCSV2Numpy(
         try:
             _putInData(
                 dataDict,
-                cast(Sequence[SupportsInt], rowList[:3]),
-                cast(Sequence[SupportsFloat], rowList[measure]),
+                rowList[:3],
+                rowList[measure],
             )
             if rowLength == 0:
                 rowLength = len(rowList)
@@ -102,49 +109,29 @@ def loadCSV2Numpy(
     fs.close()
 
     nPlate = max(dataDict) + 1
-    data: list[Optional[np.ndarray]] = []
+    data: list[np.ndarray | None] = []
 
-    start = measure.start is None and 0 or measure.start
-    stop = measure.stop is None and rowLength or measure.stop
-    step = measure.step is None and 1 or measure.step
-
-    if np.sign(start) == np.sign(stop):
-        measures = abs(int(np.ceil((stop - start) / step)))
-    else:
-        measures = abs(int(np.ceil(
-            (stop - (rowLength + start)) / step,
-        )))
+    measures = len(range(*measure.indices(rowLength)))
 
     for plateI in range(nPlate):
         if plateI in dataDict:
             pMeasures = dataDict[plateI]
-            plate = np.zeros(
-                [
-                    cast(int, v) + 1
-                    for v in map(max, zip(*list(pMeasures.keys())))
-                ]
-                + [measures],
-                dtype=dtype,
-            )
+            rows, columns = zip(*pMeasures)
+            plate = np.zeros((max(rows) + 1, max(columns) + 1, measures), dtype=dtype)
 
             if dtype is float:
                 plate *= np.nan
 
             data.append(plate)
-            try:
-                for k, v in pMeasures.items():
-                    plate[k][...] = v
-            except Exception:
-                _logger.critical(
-                    "{0}: Unexpected data for shape {1}, plate {2} pos {3}: {4}".format(  # noqa: E501
-                         path,
-                         plate.shape,
-                         plateI,
-                         k,
-                         v,
-                    ),
-                )
-                return None
+            for position, values in pMeasures.items():
+                try:
+                    plate[position][...] = values
+                except (TypeError, ValueError, IndexError):
+                    _logger.critical(
+                        "%s: Unexpected data for shape %s, plate %s pos %s: %s",
+                        path, plate.shape, plateI, position, values,
+                    )
+                    return None
         else:
             data.append(None)
 
@@ -154,8 +141,8 @@ def loadCSV2Numpy(
 def uniques(
     metaData: MetaData2,
     forcePlatewise: bool = False,
-    slicer=None,
-) -> dict[tuple, list[tuple[int, int, int]]]:
+    slicer: slice | int | None = None,
+) -> StrainPositions:
     """Generates a dictionary lookup for unique strains and the positions
     they occur in.
 
@@ -176,7 +163,7 @@ def uniques(
         A dictionary with unique keys and lists of positions that they
         occur on
     """
-    _uniques: dict[tuple, list[tuple[int, int, int]]] = {}
+    _uniques: StrainPositions = {}
     if not isinstance(slicer, slice):
         slicer = slice(slicer)
 
@@ -196,9 +183,9 @@ def uniques(
 
 
 def filterUniquesOnPlate(
-    uniqueDict: dict,
+    uniqueDict: StrainPositions,
     plate: int,
-) -> dict:
+) -> StrainPositions:
     """If forcePlatewise was true when getting uniques, this method
     returns the uniques of a specific plate.
 
@@ -212,7 +199,7 @@ def filterUniquesOnPlate(
     return {k: v for k, v in list(uniqueDict.items()) if k[-1] == plate_name}
 
 
-def splitStrainsPerPlates(strainDict: dict) -> list[dict]:
+def splitStrainsPerPlates(strainDict: StrainPositions) -> list[StrainPositions]:
     """If `forcePlatewise` was `True`, this will make an ordered list with
     each plate's info in a separate item.
 
@@ -231,10 +218,10 @@ def splitStrainsPerPlates(strainDict: dict) -> list[dict]:
 
 
 def getDataPerUnique(
-    uniqueDict: dict,
-    dataObject,
-    measure=None,
-) -> dict[tuple, Any]:
+    uniqueDict: StrainPositions,
+    dataObject: np.ndarray,
+    measure: int | slice | None = None,
+) -> dict[Strain, np.ndarray]:
     """Collects all measures for each strain
 
     Args:
@@ -254,7 +241,7 @@ def getDataPerUnique(
     if not isinstance(measure, slice):
         measure = slice(measure)
 
-    _measures: dict[tuple, Any] = {}
+    _measures: dict[Strain, np.ndarray] = {}
     easeMode = dataObject.ndim == 3
 
     for strain, positions in uniqueDict.items():
@@ -275,10 +262,10 @@ def getDataPerUnique(
 
 
 def generalStatsOnStrains(
-    uniqueDict: dict,
-    dataObject,
-    measure=None,
-) -> dict[tuple, dict[str, Union[float, int]]]:
+    uniqueDict: StrainPositions,
+    dataObject: np.ndarray,
+    measure: int | slice | None = None,
+) -> StrainStats:
     """Collects basic stats on strains independent on plate (if not part
     of strain info). And presents their basic statistics.
 
@@ -297,7 +284,7 @@ def generalStatsOnStrains(
         Dict of dicts that hold relevant stats per strain
     """
 
-    _stats: dict[tuple, dict[str, Union[float, int]]] = {}
+    _stats: StrainStats = {}
 
     for strain, vals in getDataPerUnique(
         uniqueDict,
@@ -315,7 +302,7 @@ def generalStatsOnStrains(
     return _stats
 
 
-def getArray(strainStatsDict: dict, key: str) -> tuple[list[Any], np.ndarray]:
+def getArray(strainStatsDict: StrainStats, key: str) -> tuple[list[Strain], np.ndarray]:
     """Produces an array of the stats-measure over all strains.
 
     Args:
@@ -338,18 +325,18 @@ def getArray(strainStatsDict: dict, key: str) -> tuple[list[Any], np.ndarray]:
 
 
 def plotRndStrains(
-    uniqueDict,
-    dataObject,
-    forceInclude=None,
-    measure=None,
-    n=10,
-    fig=None,
-    showFig=True,
-):
+    uniqueDict: StrainPositions,
+    dataObject: np.ndarray,
+    forceInclude: Strain | None = None,
+    measure: int | slice | None = None,
+    n: int = 10,
+    fig: Figure | None = None,
+    showFig: bool = True,
+) -> Figure:
     D = getDataPerUnique(uniqueDict, dataObject, measure=measure)
 
     Dkeys = list(D.keys())
-    np.random.shuffle(Dkeys)
+    Dkeys = [Dkeys[i] for i in np.random.permutation(len(Dkeys))]
     if (forceInclude is not None and forceInclude in uniqueDict):
         Dkeys = [k for k in Dkeys if k != forceInclude]
         Dkeys[0] = forceInclude
@@ -361,7 +348,7 @@ def plotRndStrains(
     ax = fig.gca()
 
     ax.boxplot([D[key].ravel() for key in Dkeys[:n]])
-    ax.set_xticklabels([", ".join(label) for label in Dkeys[:n]])
+    ax.set_xticklabels([", ".join(map(str, label)) for label in Dkeys[:n]])
 
     offset = (ax.get_ylim()[1] - ax.get_ylim()[0]) / 30.0
     axTop = ax.get_ylim()[1]

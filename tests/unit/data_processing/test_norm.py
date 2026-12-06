@@ -1,3 +1,5 @@
+from typing import Literal
+
 import numpy as np
 import pytest
 
@@ -5,7 +7,7 @@ from scanomatic.data_processing import norm
 
 
 class TestDownSampling:
-    def test_get_default_downsampling(self):
+    def test_get_default_downsampling(self) -> None:
         """Test using Two plates with shape 4 x 6 each."""
         data = np.arange(48).reshape(2, 4, 6)
         sampled = norm.get_downsampled_plates(data)
@@ -24,15 +26,15 @@ class TestDownSampling:
     ])
     def test_get_downsampling_specified_downsampling_as_string(
         self,
-        setting,
-        expected,
-    ):
+        setting: Literal["TL", "TR", "BL", "BR"],
+        expected: int,
+    ) -> None:
         data = np.arange(4).reshape(1, 2, 2)
         sample = norm.get_downsampled_plates(data, setting)[0]
         assert sample.shape == (1, 1)
         assert sample[0, 0] == expected
 
-    def test_get_specified_downsampling(self):
+    def test_get_specified_downsampling(self) -> None:
         data = np.arange(4).reshape(1, 2, 2)
         setting = np.array([
             [
@@ -80,7 +82,21 @@ class TestDownSampling:
         ),
 
     ])
-    def test_faulty_downsampling_raises(self, settings):
+    def test_faulty_downsampling_raises(self, settings: tuple[np.ndarray, ...]) -> None:
         data = np.arange(4).reshape(1, 2, 2)
         with pytest.raises(ValueError):
             norm.get_downsampled_plates(data, settings)
+
+
+def test_normalization_preserves_missing_plates_and_per_plate_offsets() -> None:
+    plate = np.arange(1., 65.).reshape(8, 8)
+    offsets = [norm.Offsets.UpperLeft(), norm.Offsets.LowerRight(), norm.Offsets.UpperRight()]
+    result = norm.get_normalized_data([plate, None, plate], offsets)
+
+    assert result.shape == (3,)
+    assert result[1] is None
+    for index in (0, 2):
+        expected = norm.get_normalized_data([plate], [offsets[index]])
+        np.testing.assert_allclose(result[index], expected[0], equal_nan=True)
+    assert not np.allclose(result[0], result[2], equal_nan=True)
+    assert norm.get_normalized_data([None, None]).tolist() == [None, None]

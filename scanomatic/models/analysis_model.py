@@ -1,7 +1,10 @@
 import re
+from collections.abc import Sequence
 from enum import Enum, auto
+from typing import Generic, TypeVar
 
 import scanomatic.generics.model as model
+from scanomatic.models import PinningFormats
 
 
 class DefaultPinningFormats(Enum):
@@ -76,32 +79,30 @@ class AnalysisModel(model.Model):
         *,
         compilation: str = "",
         compile_instructions: str = "",
-        pinning_matrices: tuple[tuple[int, int], ...] = (
-            (32, 48), (32, 48), (32, 48), (32, 48)
-        ),
+        pinning_matrices: PinningFormats = ((32, 48), (32, 48), (32, 48), (32, 48)),
         use_local_fixture: bool = False,
         email: str = "",
         stop_at_image: int = -1,
         output_directory: str = "analysis",
-        focus_position=None,
+        focus_position: tuple[int, int, int] | None = None,
         suppress_non_focal: bool = False,
         animate_focal: bool = False,
         one_time_positioning: bool = True,
         one_time_grayscale: bool = False,
-        grid_images=None,
+        grid_images: Sequence[int] | None = None,
         grid_model: "GridModel",
         image_data_output_item: COMPARTMENTS = COMPARTMENTS.Blob,
         image_data_output_measure: MEASURES = MEASURES.Sum,
         chain: bool = True,
-        plate_image_inclusion=None,
-        cell_count_calibration=None,
-        cell_count_calibration_id=None,
-    ):
+        plate_image_inclusion: Sequence[str | None] | None = None,
+        cell_count_calibration: tuple[float, ...] | None = None,
+        cell_count_calibration_id: str | None = None,
+    ) -> None:
         self.cell_count_calibration = cell_count_calibration
         self.cell_count_calibration_id = cell_count_calibration_id
         self.compilation: str = compilation
         self.compile_instructions: str = compile_instructions
-        self.pinning_matrices: tuple[tuple[int, int], ...] = pinning_matrices
+        self.pinning_matrices: PinningFormats = pinning_matrices
         self.use_local_fixture: bool = use_local_fixture
         self.email: str = email
         self.stop_at_image: int = stop_at_image
@@ -135,10 +136,10 @@ class GridModel(model.Model):
         use_utso: bool = True,
         median_coefficient: float = 0.99,
         manual_threshold: float = 0.05,
-        grid=None,
-        gridding_offsets=None,
-        reference_grid_folder=None,
-    ):
+        grid: tuple[tuple[float, ...], ...] | None = None,
+        gridding_offsets: Sequence[Sequence[int] | None] | None = None,
+        reference_grid_folder: str | None = None,
+    ) -> None:
         self.use_utso: bool = use_utso
         self.median_coefficient: float = median_coefficient
         self.manual_threshold: float = manual_threshold
@@ -147,7 +148,7 @@ class GridModel(model.Model):
         self.reference_grid_folder = reference_grid_folder
         super().__init__()
 
-    def __hash__(self):
+    def __hash__(self) -> int:
         return id(self)
 
 
@@ -157,12 +158,26 @@ class AnalysisFeaturesFields(Enum):
     index = auto()
 
 
-class AnalysisFeatures(model.Model):
-    def __init__(self, index: int = -1, data=None, shape=tuple()):
+FeatureData = TypeVar("FeatureData")
+
+
+class AnalysisFeatures(model.Model, Generic[FeatureData]):
+    def __init__(
+        self,
+        index: int | tuple[int, int] | COMPARTMENTS = -1,
+        data: FeatureData | None = None,
+        shape: tuple[int, ...] = (),
+    ) -> None:
         self.data = data
         self.shape = shape
-        self.index: int = index
+        self.index = index
         super().__init__()
 
-    def __hash__(self):
+    @property
+    def populated_data(self) -> FeatureData:
+        if self.data is None:
+            raise ValueError("This analysis feature has no data")
+        return self.data
+
+    def __hash__(self) -> int:
         return id(self)

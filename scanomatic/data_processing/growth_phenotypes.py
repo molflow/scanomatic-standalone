@@ -1,21 +1,23 @@
 from collections.abc import Sequence
 from enum import Enum
-from typing import Any
+from typing import TypedDict, Unpack
 
 import numpy as np
-from scipy.optimize import leastsq  # type: ignore
-from scipy.stats import linregress  # type: ignore
+from scipy.optimize import leastsq
+from scipy.stats import linregress
 
 from scanomatic.io.logger import get_logger
 
 _logger = get_logger("Growth Phenotypes")
 
 
-def _linreg_helper(X, Y):
+def _linreg_helper(X: np.ndarray, Y: np.ndarray) -> tuple[float, float]:
     return linregress(X, Y)[0::4]
 
 
-def get_derivative(curve_strided, times_strided):
+def get_derivative(
+    curve_strided: np.ndarray, times_strided: np.ndarray
+) -> tuple[np.ndarray, np.ndarray]:
     linreg_values = []
 
     log2_strided_curve = np.log2(curve_strided)
@@ -39,14 +41,24 @@ def get_derivative(curve_strided, times_strided):
     return derivative_values_log2, derivative_errors
 
 
+class CurveData(TypedDict):
+    curve_smooth_growth_data: np.ma.MaskedArray
+    index48h: int
+    chapman_richards_fit: tuple[float, np.ndarray]
+    derivative_values_log2: np.ma.MaskedArray
+    derivative_errors: np.ma.MaskedArray
+    linregress_extent: int
+    flat_times: np.ndarray
+
+
 def get_preprocessed_data_for_phenotypes(
-    curve,
-    curve_strided,
-    flat_times,
-    times_strided,
-    index_for_48h,
-    position_offset,
-) -> dict[str, Any]:
+    curve: np.ndarray,
+    curve_strided: np.ndarray,
+    flat_times: np.ndarray,
+    times_strided: np.ndarray,
+    index_for_48h: int,
+    position_offset: int,
+) -> CurveData:
     curve_logged = np.log2(curve)
     derivative_values_log2, derivative_errors = get_derivative(
         curve_strided,
@@ -66,16 +78,16 @@ def get_preprocessed_data_for_phenotypes(
 
 def initial_value(
     curve_smooth_growth_data: np.ndarray,
-    *args,
-    **kwargs,
+    *args: object,
+    **kwargs: object,
 ) -> float:
     return curve_smooth_growth_data[0]
 
 
 def curve_first_two_average(
     curve_smooth_growth_data: np.ndarray,
-    *args,
-    **kwargs,
+    *args: object,
+    **kwargs: object,
 ) -> float:
     if curve_smooth_growth_data[:2].any():
         return curve_smooth_growth_data[:2].mean()
@@ -85,8 +97,8 @@ def curve_first_two_average(
 
 def curve_baseline(
     curve_smooth_growth_data: np.ndarray,
-    *args,
-    **kwargs,
+    *args: object,
+    **kwargs: object,
 ) -> float:
     if curve_smooth_growth_data[:3].any():
         return curve_smooth_growth_data[:3].mean()
@@ -96,8 +108,8 @@ def curve_baseline(
 
 def curve_low_point(
     curve_smooth_growth_data: np.ndarray,
-    *args,
-    **kwargs,
+    *args: object,
+    **kwargs: object,
 ) -> float:
     if curve_smooth_growth_data.any():
         return np.ma.masked_invalid(
@@ -114,8 +126,8 @@ def curve_low_point(
 def curve_low_point_time(
     curve_smooth_growth_data: np.ndarray,
     flat_times: np.ndarray,
-    *args,
-    **kwargs,
+    *args: object,
+    **kwargs: object,
 ) -> float:
     # TODO: If a keeper make the convoloution be precalc and not done
     # twice (se above func)
@@ -134,8 +146,8 @@ def curve_low_point_time(
 
 def curve_end_average(
     curve_smooth_growth_data: np.ndarray,
-    *args,
-    **kwargs,
+    *args: object,
+    **kwargs: object,
 ) -> float:
     if curve_smooth_growth_data[-3:].any():
         return curve_smooth_growth_data[-3:].mean()
@@ -145,8 +157,8 @@ def curve_end_average(
 
 def curve_monotonicity(
     curve_smooth_growth_data: np.ma.MaskedArray,
-    *args,
-    **kwargs,
+    *args: object,
+    **kwargs: object,
 ) -> float:
     return (
         np.diff(
@@ -159,8 +171,8 @@ def curve_monotonicity(
 
 def growth_yield(
     curve_smooth_growth_data: np.ndarray,
-    *args,
-    **kwargs,
+    *args: object,
+    **kwargs: object,
 ) -> float:
     return (
         curve_end_average(curve_smooth_growth_data)
@@ -170,8 +182,8 @@ def growth_yield(
 
 def growth_curve_doublings(
     curve_smooth_growth_data: np.ndarray,
-    *args,
-    **kwargs,
+    *args: object,
+    **kwargs: object,
 ) -> float:
     return (
         np.log2(curve_end_average(curve_smooth_growth_data))
@@ -181,36 +193,40 @@ def growth_curve_doublings(
 
 def residual_growth(
     curve_smooth_growth_data: np.ndarray,
-    *args,
-    **kwargs,
+    *args: object,
+    derivative_values_log2: np.ma.MaskedArray,
+    linregress_extent: int,
+    **kwargs: object,
 ) -> float:
     return (
         curve_end_average(curve_smooth_growth_data)
         - population_size_at_generation_time(
             curve_smooth_growth_data=curve_smooth_growth_data,
             index=_get_generation_time_index(
-                kwargs['derivative_values_log2'],
+                derivative_values_log2,
                 0,
             ),
-            **kwargs,
+            linregress_extent=linregress_extent,
         )
     )
 
 
 def residual_growth_as_population_doublings(
     curve_smooth_growth_data: np.ndarray,
-    *args,
-    **kwargs,
+    *args: object,
+    derivative_values_log2: np.ma.MaskedArray,
+    linregress_extent: int,
+    **kwargs: object,
 ) -> np.ndarray:
     return (
         np.log2(curve_end_average(curve_smooth_growth_data))
         - np.log2(population_size_at_generation_time(
             curve_smooth_growth_data=curve_smooth_growth_data,
             index=_get_generation_time_index(
-                kwargs['derivative_values_log2'],
+                derivative_values_log2,
                 0,
             ),
-            **kwargs
+            linregress_extent=linregress_extent
         ))
     )
 
@@ -218,8 +234,8 @@ def residual_growth_as_population_doublings(
 def growth_48h(
     curve_smooth_growth_data: np.ndarray,
     index48h: int,
-    *args,
-    **kwargs,
+    *args: object,
+    **kwargs: object,
 ) -> float:
     if index48h < 0 or index48h >= curve_smooth_growth_data.size:
         _logger.warning(
@@ -330,7 +346,7 @@ def get_chapman_richards_residuals(
     )
 
 
-def generation_time(derivative_values_log2, index: int, **kwargs) -> float:
+def generation_time(derivative_values_log2: np.ndarray, index: int, **kwargs: object) -> float:
     if index < 0:
         _logger.warning("No GT because no finite slopes in data")
         return np.nan
@@ -343,7 +359,7 @@ def generation_time(derivative_values_log2, index: int, **kwargs) -> float:
     return 1.0 / derivative_values_log2[index]
 
 
-def generation_time_error(derivative_errors, index: int, **kwargs) -> float:
+def generation_time_error(derivative_errors: np.ndarray, index: int, **kwargs: object) -> float:
     if index < 0:
         _logger.warning("No GT Error because no finite slopes in data")
         return np.nan
@@ -361,7 +377,7 @@ def generation_time_when(
     flat_times: np.ndarray,
     index: int,
     linregress_extent: int,
-    **kwargs,
+    **kwargs: object,
 ) -> float:
     pos = index + linregress_extent
     if pos < 0:
@@ -378,10 +394,10 @@ def generation_time_when(
 
 
 def population_size_at_generation_time(
-    curve_smooth_growth_data,
+    curve_smooth_growth_data: np.ndarray,
     index: int,
     linregress_extent: int,
-    **kwargs,
+    **kwargs: object,
 ) -> float:
     pos = index + linregress_extent
     if pos < 0:
@@ -400,14 +416,16 @@ def growth_lag(
     index: int,
     flat_times: np.ndarray,
     derivative_values_log2: np.ndarray,
-    **kwargs,
+    curve_smooth_growth_data: np.ndarray,
+    linregress_extent: int,
+    **kwargs: object,
 ) -> float:
     if index < 0:
         return np.nan
 
     growth_delta = (
-        np.log2(population_size_at_generation_time(index=index, **kwargs))
-        - np.log2(curve_baseline(**kwargs))
+        np.log2(population_size_at_generation_time(curve_smooth_growth_data, index, linregress_extent))
+        - np.log2(curve_baseline(curve_smooth_growth_data))
     )
 
     if growth_delta > 0:
@@ -421,7 +439,7 @@ def growth_lag(
 
 def growth_velocity_vector(
     derivative_values_log2: np.ndarray,
-    **kwargs,
+    **kwargs: object,
 ) -> np.ndarray:
     return derivative_values_log2
 
@@ -430,7 +448,7 @@ _generation_time_indices = None
 _kwargs = None
 
 
-def _get_generation_time_index(log2_masked_derivative_data, rank):
+def _get_generation_time_index(log2_masked_derivative_data: np.ma.MaskedArray, rank: int) -> int:
     finites = (
         log2_masked_derivative_data.size
         - log2_masked_derivative_data.mask.sum()
@@ -562,7 +580,7 @@ class Phenotypes(Enum):
 
     GrowthVelocityVector = 1000
 
-    def __call__(self, **kwargs):
+    def __call__(self, **kwargs: Unpack[CurveData]) -> float | np.ndarray:
 
         if self is Phenotypes.InitialValue:
             return initial_value(**kwargs)
@@ -695,3 +713,5 @@ class Phenotypes(Enum):
 
         elif self is Phenotypes.Monotonicity:
             return curve_monotonicity(**kwargs)
+
+        raise ValueError(f"Unknown growth phenotype {self}")

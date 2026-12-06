@@ -1,10 +1,29 @@
 services:
   scanomatic:
-    volumes:
-      - my-project:/somprojects/my/project
-      - ./tests/system/data/testproject.project.compilation:/somprojects/testproject/testproject.project.compilation
-      - ./tests/system/data/testproject.project.compilation.instructions:/somprojects/testproject/testproject.project.compilation.instructions
-      - ./tests/system/data/TESTUMz.ccc:/root/.scan-o-matic/config/ccc/TESTUMz.ccc
+    privileged: false
+    command:
+      - /bin/sh
+      - -ec
+      - |
+        if [ ! -e /root/.scan-o-matic/config/main.config ]; then
+          cp /tmp/scanomatic-test.config /root/.scan-o-matic/config/main.config
+        fi
+        exec scan-o-matic --no-browser
+    ports: !override
+      - "127.0.0.1::5000"
+    volumes: !override
+      - settings:/root/.scan-o-matic
+      - projects:/somprojects
+      - uploads:/somprojects/my/project
+      - ./tests/integration/fixtures/proj1/proj1.project.compilation:/somprojects/proj1/proj1.project.compilation:ro
+      - ./tests/integration/fixtures/proj1/proj1.project.compilation.instructions:/somprojects/proj1/proj1.project.compilation.instructions:ro
+      - ./tests/integration/fixtures/proj1/proj1_0215_258418.2895.tiff:/somprojects/proj1/proj1_0215_258418.2895.tiff:ro
+      - ./tests/integration/fixtures/samsung/growth-series/fixture.config:/somprojects/pipeline/fixture.config:ro
+      - ./tests/integration/fixtures/samsung/images/silverfast-2017.tiff:/root/.scan-o-matic/config/fixtures/archived-strip.config.tiff:ro
+      - ./tests/system/data/TESTUMz.ccc:/root/.scan-o-matic/config/ccc/TESTUMz.ccc:ro
+      - ./tests/system/data/no-hardware.config:/tmp/scanomatic-test.config:ro
 
 volumes:
-  my-project: {}
+  settings: {}
+  projects: {}
+  uploads: {}

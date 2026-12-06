@@ -1,4 +1,5 @@
-from flask import jsonify, request
+from flask import Flask, Response, jsonify, request
+from pydantic import BaseModel, Field, ValidationError, field_validator
 
 from scanomatic.io.app_config import Config
 from scanomatic.io.power_manager import POWER_MANAGER_TYPE
@@ -7,36 +8,57 @@ from scanomatic.models.validators.validate import get_invalid_names, validate
 from .general import json_abort
 
 
-def add_routes(app):
+class PowerManagerUpdate(BaseModel):
+    sockets: int
+    host: str
+    mac: str | None
+    name: str
+    password: str
+    type: POWER_MANAGER_TYPE | None = None
+
+    @field_validator('type', mode='before')
+    @classmethod
+    def parse_type_name(cls, value: object) -> POWER_MANAGER_TYPE:
+        if isinstance(value, str) and value in POWER_MANAGER_TYPE.__members__:
+            return POWER_MANAGER_TYPE[value]
+        raise ValueError("Unknown power manager type")
+
+
+class MailUpdate(BaseModel):
+    warn_scanning_done_minutes_before: float
+
+
+class SettingsUpdate(BaseModel):
+    number_of_scanners: int = Field(ge=0)
+    power_manager: PowerManagerUpdate
+    computer_human_name: str
+    mail: MailUpdate
+
+
+def add_routes(app: Flask) -> None:
 
     @app.route("/api/settings", methods=['post'])
-    def _settings_api():
+    def _settings_api() -> Response:
+        try:
+            update = SettingsUpdate.model_validate(
+                request.get_json(silent=True, force=True) or request.values
+            )
+        except ValidationError as error:
+            fields = ['.'.join(map(str, item['loc'])) for item in error.errors()]
+            return json_abort(400, reason=f"Bad data for {fields}")
 
         app_conf = Config()
-
-        data_object = request.get_json(silent=True, force=True)
-        if not data_object:
-            data_object = request.values
-
-        app_conf.number_of_scanners = data_object["number_of_scanners"]
-        app_conf.power_manager.number_of_sockets = data_object[
-            "power_manager"
-        ]["sockets"]
-        app_conf.power_manager.host = data_object["power_manager"]["host"]
-        app_conf.power_manager.mac = data_object["power_manager"]["mac"]
-        app_conf.power_manager.name = data_object["power_manager"]["name"]
-        app_conf.power_manager.password = data_object[
-            "power_manager"
-        ]["password"]
-        app_conf.power_manager.host = data_object["power_manager"]["host"]
-        if "type" in data_object["power_manager"]:
-            app_conf.power_manager.type = POWER_MANAGER_TYPE[
-                data_object["power_manager"]["type"]
-            ]
-        app_conf.computer_human_name = data_object["computer_human_name"]
-        app_conf.mail.warn_scanning_done_minutes_before = data_object[
-            "mail"
-        ]["warn_scanning_done_minutes_before"]
+        app_conf.number_of_scanners = update.number_of_scanners
+        power = app_conf.power_manager
+        power.number_of_sockets = update.power_manager.sockets
+        power.host = update.power_manager.host
+        power.mac = update.power_manager.mac
+        power.name = update.power_manager.name
+        power.password = update.power_manager.password
+        if update.power_manager.type is not None:
+            power.type = update.power_manager.type
+        app_conf.computer_human_name = update.computer_human_name
+        app_conf.mail.warn_scanning_done_minutes_before = update.mail.warn_scanning_done_minutes_before
         settings = app_conf.application_settings
         if validate(settings):
             app_conf.save_current_settings()

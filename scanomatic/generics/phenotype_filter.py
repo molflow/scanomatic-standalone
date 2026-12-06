@@ -1,17 +1,24 @@
+from collections.abc import Callable, Iterable
 from enum import Enum
 from itertools import repeat
 from operator import eq, or_
+from typing import TypeVar, overload
 
 import numpy as np
+import numpy.typing as npt
+from pydantic import JsonValue
+
+T = TypeVar("T")
 
 
-def fold(f, iterable):
-    out = None
-    for pos, val in enumerate(iterable):
-        if pos == 0:
-            out = val
-        else:
-            out = f(out, val)
+def fold(f: Callable[[T, T], T], iterable: Iterable[T]) -> T | None:
+    it = iter(iterable)
+    try:
+        out = next(it)
+    except StopIteration:
+        return None
+    for val in it:
+        out = f(out, val)
     return out
 
 
@@ -36,19 +43,19 @@ class Filter(Enum):
 
 
 class FilterArray:
-    def __init__(self, data, filter):
+    def __init__(self, data: np.ndarray, filter: np.ndarray) -> None:
         self.__dict__["__numpy_data"] = data
         self.__dict__["__numpy_filter"] = filter
 
     @property
-    def filter(self):
+    def filter(self) -> np.ndarray:
         return self.__dict__["__numpy_filter"]
 
     @property
-    def mask(self):
+    def mask(self) -> npt.NDArray[np.bool_]:
         return self.__dict__["__numpy_filter"] > 0
 
-    def filter_to_mask(self, *filters):
+    def filter_to_mask(self, *filters: Filter | int) -> npt.NDArray[np.bool_] | None:
 
         return fold(
             or_,
@@ -59,7 +66,7 @@ class FilterArray:
             )
         )
 
-    def masked(self, *filters):
+    def masked(self, *filters: Filter | int) -> np.ma.MaskedArray:
         if not filters:
             filters = (
                 Filter.NoGrowth,
@@ -67,21 +74,20 @@ class FilterArray:
                 Filter.UndecidedProblem,
                 Filter.Empty,
             )
-        return np.ma.MaskedArray(
-            self.__dict__["__numpy_data"],
-            mask=self.filter_to_mask(*filters)
-        )
+        mask = self.filter_to_mask(*filters)
+        assert mask is not None
+        return np.ma.MaskedArray(self.__dict__["__numpy_data"], mask=mask)
 
-    def where_mask_layer(self, filter):
+    def where_mask_layer(self, filter: Filter) -> tuple[npt.NDArray[np.intp], ...]:
         return np.where(self.__dict__["__numpy_filter"] == filter.value)
 
-    def filled(self, fill_value=np.nan):
+    def filled(self, fill_value: float = np.nan) -> np.ndarray:
         return np.ma.MaskedArray(
             self.__dict__["__numpy_data"],
             mask=self.mask
         ).filled(fill_value=fill_value)
 
-    def tojson(self, use_filled=False):
+    def tojson(self, use_filled: bool = False) -> JsonValue:
         if use_filled:
             val = self.filled()
         else:
@@ -94,19 +100,39 @@ class FilterArray:
         val[filt] = None
         return val.tolist()
 
-    def __getattr__(self, item):
+    @property
+    def data(self) -> np.ndarray:
+        return np.ma.MaskedArray(self.__dict__["__numpy_data"], mask=self.mask).data
+
+    def __getattr__(self, item: str) -> object:
         return getattr(
             np.ma.MaskedArray(self.__dict__["__numpy_data"], mask=self.mask),
             item,
         )
 
-    def __getitem__(self, item):
+    @overload
+    def __getitem__(self, item: tuple[tuple[int, ...], tuple[int, ...]]) -> np.ma.MaskedArray: ...
+
+    @overload
+    def __getitem__(
+        self, item: int | slice | np.ndarray | tuple[int | slice, ...] | None
+    ) -> np.ma.MaskedArray | np.generic: ...
+
+    def __getitem__(
+        self,
+        item: int
+        | slice
+        | np.ndarray
+        | tuple[int | slice, ...]
+        | tuple[tuple[int, ...], tuple[int, ...]]
+        | None,
+    ) -> np.ma.MaskedArray | np.generic:
         return np.ma.MaskedArray(
             self.__dict__["__numpy_data"],
             mask=self.mask,
         )[item]
 
-    def __str__(self):
+    def __str__(self) -> str:
         data = self.__dict__['__numpy_data']
         filter = self.__dict__['__numpy_filter']
         return f"<FilterArray data={data} ({data.dtype}) filter={filter} ({data.dtype})>"  # noqa: E501

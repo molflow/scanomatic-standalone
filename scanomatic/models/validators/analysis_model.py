@@ -67,21 +67,13 @@ def validate_focus_position(model: AnalysisModel) -> ValidationResult:
         is_coordinates(model.focus_position)
         and validate_pinning_matrices(model) is True
     ):
-        plate_exists = (
-            0 <= model.focus_position[0] < len(model.pinning_matrices)
-            and model.pinning_matrices[model.focus_position[0]] is not None
-        )
-
-        if (
-            plate_exists and all(
-                0 <= val < dim_max
-                for val, dim_max in zip(
-                    model.focus_position[1:],
-                    model.pinning_matrices[model.focus_position[0]],
-                )
-            )
-        ):
-            return True
+        plate_index = model.focus_position[0]
+        if 0 <= plate_index < len(model.pinning_matrices):
+            matrix = model.pinning_matrices[plate_index]
+            if matrix is not None and all(
+                0 <= value < limit for value, limit in zip(model.focus_position[1:], matrix)
+            ):
+                return True
     return AnalysisModelFields.focus_position
 
 
@@ -124,7 +116,7 @@ def validate_cell_count_calibration(
     model: AnalysisModel,
 ) -> ValidationResult:
     if (
-        is_tuple_or_list(model.cell_count_calibration)
+        isinstance(model.cell_count_calibration, (tuple, list))
         and all(
             is_real_number(c) and c >= 0
             for c in model.cell_count_calibration

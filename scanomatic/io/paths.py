@@ -6,10 +6,11 @@ import scanomatic
 from scanomatic.generics.singleton import SingeltonOneInit
 from scanomatic.io.logger import get_logger
 from scanomatic.models.compile_project_model import CompileInstructionsModel
+from scanomatic.models.scanning_model import ScanningModel
 
 
 class Paths(SingeltonOneInit):
-    def __one_init__(self, *args):
+    def __one_init__(self, *args: object) -> None:
 
         self._logger = get_logger("Paths Class")
         if len(args) > 0:
@@ -187,7 +188,7 @@ class Paths(SingeltonOneInit):
         if not os.path.isdir(path):
             os.makedirs(path)
 
-    def join(self, attr, *other) -> str:
+    def join(self, attr: str, *other: str) -> str:
         if hasattr(self, attr):
             return os.path.join(getattr(self, attr), *other)
         else:
@@ -213,7 +214,7 @@ class Paths(SingeltonOneInit):
                 fixture = fixture[:-len(self.fixture_conf_file_suffix)]
         return fixture.capitalize().replace("_", " ")
 
-    def get_original_compilation_path_from_scan_model(self, scan_model) -> str:
+    def get_original_compilation_path_from_scan_model(self, scan_model: ScanningModel) -> str:
         return self.project_compilation_from_scanning_pattern.format(
             os.path.join(
                 scan_model.directory_containing_project,

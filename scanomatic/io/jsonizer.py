@@ -1,14 +1,15 @@
 import json
-from collections.abc import Callable, Sequence
-from enum import Enum, unique
-from typing import Any, Optional, TextIO, Type, TypeVar, Union
-from pathlib import Path
-
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import asdict, is_dataclass
+from enum import Enum, unique
+from pathlib import Path
+from typing import TextIO, Type, TypeGuard, TypeVar, Union, overload
+
 import numpy as np
+from pydantic import TypeAdapter, ValidationError
+
 from scanomatic.data_processing.pheno.state import PhenotyperSettings
 from scanomatic.data_processing.phenotypes import PhenotypeDataType
-
 from scanomatic.generics.model import Model, assert_models_deeply_equal
 from scanomatic.io.logger import get_logger
 from scanomatic.io.power_manager import POWER_MANAGER_TYPE, POWER_MODES
@@ -17,18 +18,18 @@ from scanomatic.models.compile_project_model import COMPILE_ACTION, FIXTURE
 from scanomatic.models.factories.analysis_factories import (
     AnalysisFeaturesFactory,
     AnalysisModelFactory,
-    GridModelFactory
+    GridModelFactory,
 )
 from scanomatic.models.factories.compile_project_factory import (
     CompileImageAnalysisFactory,
     CompileImageFactory,
-    CompileProjectFactory
+    CompileProjectFactory,
 )
 from scanomatic.models.factories.features_factory import FeaturesFactory
 from scanomatic.models.factories.fixture_factories import (
     FixtureFactory,
     FixturePlateFactory,
-    GrayScaleAreaModelFactory
+    GrayScaleAreaModelFactory,
 )
 from scanomatic.models.factories.rpc_job_factory import RPC_Job_Model_Factory
 from scanomatic.models.factories.scanning_factory import (
@@ -36,7 +37,7 @@ from scanomatic.models.factories.scanning_factory import (
     ScannerFactory,
     ScannerOwnerFactory,
     ScanningAuxInfoFactory,
-    ScanningModelFactory
+    ScanningModelFactory,
 )
 from scanomatic.models.factories.settings_factories import (
     ApplicationSettingsFactory,
@@ -102,28 +103,35 @@ MODEL_CLASSES: dict[str, Callable[..., Model]] = {
 }
 
 
-def decode_model(obj: dict) -> Model:
-    encoding = SOMSerializers.MODEL.encoding
-    try:
-        creator = MODEL_CLASSES[obj[encoding]]
-    except KeyError:
-        msg = f"'{obj.get(encoding)}' is not a recognized model"
-        _LOGGER.error(msg)
-        raise JSONDecodingError(msg)
-    try:
-        content: dict = obj[CONTENT]
-    except KeyError:
-        msg = f"Serialized model {obj[encoding]} didn't have any content"
-        _LOGGER.error(msg)
-        raise JSONDecodingError(msg)
+T = TypeVar('T')
+
+
+def _registered_type(name: object, registry: Mapping[str, T], kind: str) -> T:
+    if isinstance(name, str) and name in registry:
+        return registry[name]
+    msg = f"'{name}' is not a recognized {kind}"
+    _LOGGER.error(msg)
+    raise JSONDecodingError(msg)
+
+
+def _is_object(value: object) -> TypeGuard[dict[str, object]]:
+    return isinstance(value, dict) and all(isinstance(key, str) for key in value)
+
+
+def decode_model(obj: dict[str, object]) -> Model:
+    name = obj.get(SOMSerializers.MODEL.encoding)
+    creator = _registered_type(name, MODEL_CLASSES, "model")
+    content = obj.get(CONTENT)
+    if not _is_object(content):
+        raise JSONDecodingError(f"Serialized model {name} has no content object")
 
     try:
         return creator(**{
-            k: object_hook(v) if isinstance(v, dict) else v
+            k: object_hook(v) if _is_object(v) else v
             for k, v in content.items()
         })
     except (TypeError, AttributeError):
-        msg = f"Serialized model {obj[encoding]} couldn't parse content: {content}"  # noqa: E501
+        msg = f"Serialized model {name} couldn't parse content: {content}"  # noqa: E501
         _LOGGER.exception(msg)
         raise JSONDecodingError(msg)
 
@@ -145,14 +153,8 @@ ENUM_CLASSES: dict[str, Type[Enum]] = {
 }
 
 
-def decode_enum(obj: dict) -> Enum:
-    encoding = SOMSerializers.ENUM.encoding
-    try:
-        e = ENUM_CLASSES[obj[encoding]]
-    except KeyError:
-        msg = f"'{obj.get(encoding)}' is not a recognized enum"
-        _LOGGER.error(msg)
-        raise JSONDecodingError(msg)
+def decode_enum(obj: dict[str, object]) -> Enum:
+    e = _registered_type(obj.get(SOMSerializers.ENUM.encoding), ENUM_CLASSES, "enum")
     content = obj.get(CONTENT)
     if not isinstance(content, str):
         msg = f"'{content}' is not one of the allowed string values for {type(e).__name__}"  # noqa: E501
@@ -166,12 +168,14 @@ def decode_enum(obj: dict) -> Enum:
         raise JSONDecodingError(msg)
 
 
-def decode_array(obj: dict) -> np.ndarray:
-    encoding = SOMSerializers.ARRAY.encoding
+def decode_array(obj: dict[str, object]) -> np.ndarray:
+    name = obj.get(SOMSerializers.ARRAY.encoding)
+    if not isinstance(name, str):
+        raise JSONDecodingError(f"Expected a dtype name, got {name!r}")
     try:
-        dtype = np.dtype(obj[encoding])
+        dtype = np.dtype(name)
     except TypeError:
-        msg = f"'{obj[encoding]}' is not a recognized array type"
+        msg = f"'{name}' is not a recognized array type"
         _LOGGER.error(msg)
         raise JSONDecodingError(msg)
     try:
@@ -188,34 +192,20 @@ def decode_array(obj: dict) -> np.ndarray:
         raise JSONDecodingError(msg)
 
 
-DATA_CLASSES: dict[str, Type[PhenotyperSettings]] = {
-    "PhenotyperSettings": PhenotyperSettings,
-}
+DATA_CLASSES = {"PhenotyperSettings": TypeAdapter(PhenotyperSettings)}
 
 
-def decode_dataclass(obj: dict) -> Any:
-    encoding = SOMSerializers.DATACLASS.encoding
+def decode_dataclass(obj: dict[str, object]) -> PhenotyperSettings:
+    name = obj.get(SOMSerializers.DATACLASS.encoding)
+    adapter = _registered_type(name, DATA_CLASSES, "dataclass")
     try:
-        d = DATA_CLASSES[obj[encoding]]
-    except KeyError:
-        msg = f"'{obj.get(encoding)}' is not a recognized dataclass"
-        _LOGGER.error(msg)
-        raise JSONDecodingError(msg)
-    try:
-        content = obj[CONTENT]
-    except KeyError:
-        msg = "Dataclass data missing from serialized object"
-        _LOGGER.error(msg)
-        raise JSONDecodingError(msg)
-    try:
-        return d(**content)
-    except TypeError:
-        msg = f"Dataclass {encoding} could not be created from {content}"
-        _LOGGER.error(msg)
-        raise JSONDecodingError(msg)
+        return adapter.validate_python(obj.get(CONTENT), extra="forbid")
+    except ValidationError as error:
+        raise JSONDecodingError(f"Invalid content for dataclass {name}") from error
 
 
-Creator = Callable[[dict], Any]
+DecodedRecord = Model | Enum | np.ndarray | PhenotyperSettings
+Creator = Callable[[dict[str, object]], DecodedRecord]
 
 
 @unique
@@ -235,7 +225,7 @@ class SOMSerializers(Enum):
 
 
 class SOMEncoder(json.JSONEncoder):
-    def default(self, o: Any) -> Any:
+    def default(self, o: object) -> object:
         name = type(o).__name__
         if isinstance(o, Model):
             if name not in MODEL_CLASSES:
@@ -258,9 +248,9 @@ class SOMEncoder(json.JSONEncoder):
         if isinstance(o, np.ndarray):
             return {
                 SOMSerializers.ARRAY.encoding: o.dtype.name,
-                CONTENT: o.tolist()
+                CONTENT: np.asarray(o).tolist()
             }
-        if is_dataclass(o):
+        if is_dataclass(o) and not isinstance(o, type):
             if name not in DATA_CLASSES:
                 msg = f"'{name}' not a recognized serializable dataclass"
                 _LOGGER.error(msg)
@@ -274,29 +264,44 @@ class SOMEncoder(json.JSONEncoder):
         return super().default(o)
 
 
-def dumps(o: Any) -> str:
+def dumps(o: object) -> str:
     return json.dumps(o, cls=SOMEncoder)
 
 
-def object_hook(obj: dict) -> Union[dict, Enum, Model]:
+def object_hook(obj: dict[str, object]) -> dict[str, object] | DecodedRecord:
     for special in SOMSerializers:
         if special.encoding in obj:
             return special.decoder(obj)
     return obj
 
 
-def loads(s: Union[str, bytes]) -> Any:
+def loads(s: Union[str, bytes]) -> object:
     return json.loads(s, object_hook=object_hook)
 
 
-T = TypeVar('T')
+CopyT = TypeVar('CopyT', bound=DecodedRecord | None)
 
 
-def copy(o: T) -> T:
+def loads_model(source: str | bytes, model_type: type[T]) -> T:
+    value = loads(source)
+    if not isinstance(value, model_type):
+        raise JSONDecodingError(f"Expected {model_type.__name__}, got {type(value).__name__}")
+    return value
+
+
+@overload
+def copy(o: CopyT) -> CopyT: ...
+
+
+@overload
+def copy(o: object) -> object: ...
+
+
+def copy(o: object) -> object:
     return loads(dumps(o))
 
 
-def load(path: Union[str, Path]) -> Any:
+def load(path: Union[str, Path]) -> object:
     if isinstance(path, str):
         path = Path(path)
     try:
@@ -308,7 +313,7 @@ def load(path: Union[str, Path]) -> Any:
         return None
 
 
-def load_first(path: Union[str, Path]) -> Any:
+def load_first(path: Union[str, Path]) -> object:
     content = load(path)
     if isinstance(content, list):
         if len(content) > 0:
@@ -317,7 +322,31 @@ def load_first(path: Union[str, Path]) -> Any:
     return content
 
 
-def _merge(model: Model, update: Model) -> bool:
+def load_models(path: str | Path, model_type: type[T]) -> list[T]:
+    value = load(path)
+    if value is None:
+        return []
+    if not isinstance(value, list):
+        raise JSONDecodingError(f"Expected a list in {path}")
+    models: list[T] = []
+    for item in value:
+        if not isinstance(item, model_type):
+            raise JSONDecodingError(f"Expected {model_type.__name__} in {path}, got {type(item).__name__}")
+        models.append(item)
+    return models
+
+
+def load_first_model(path: str | Path, model_type: type[T]) -> T | None:
+    """Read one model from a standalone file or the first entry in a list."""
+    value = load_first(path)
+    if isinstance(value, model_type):
+        return value
+    if value is not None:
+        _LOGGER.warning(f"Expected {model_type.__name__} in {path}, got {type(value).__name__}")
+    return None
+
+
+def _merge(model: Model, update: object) -> bool:
     for key in model.keys():
         item = model[key]
         if item.__class__ is update.__class__:
@@ -330,9 +359,9 @@ def _merge(model: Model, update: Model) -> bool:
 
 
 def merge_into(
-    model: Optional[Union[Model, Sequence[Model]]],
-    update: Any,
-) -> Union[Sequence[Model], Model]:
+    model: object,
+    update: object,
+) -> object:
     """Merges update with or into the model.
 
     There's currently a limitation that when the update
@@ -347,7 +376,7 @@ def merge_into(
             " Will simply replace."
         )
         return update
-    elif isinstance(model, Sequence):
+    elif isinstance(model, Sequence) and not isinstance(model, Model):
         ret = []
         merged = False
         for m in model:
@@ -357,12 +386,12 @@ def merge_into(
                 ret.append(update)
                 merged = True
             else:
-                merged = _merge(m, update)
+                merged = isinstance(m, Model) and _merge(m, update)
                 ret.append(m)
         return ret
     elif model is None or model.__class__ is update.__class__:
         return update
-    elif not _merge(model, update):
+    elif not isinstance(model, Model) or not _merge(model, update):
         _LOGGER.warning(
             f"Attempted to update {model} with {update}, but found no matching part of the model",  # noqa: E501
         )
@@ -370,7 +399,7 @@ def merge_into(
 
 
 def dump(
-    model: Any,
+    model: object,
     path: Union[str, Path],
     merge: bool = False,
 ) -> bool:
@@ -389,7 +418,7 @@ def dump_to_stream(
     model: Model,
     stream: TextIO,
     as_if_appending: bool = False,
-):
+) -> None:
     if as_if_appending:
         stream.seek(0)
         contents = stream.read().strip()
@@ -399,14 +428,14 @@ def dump_to_stream(
             previous = []
         if not isinstance(previous, list):
             previous = [previous]
-        previous.append(model)
+        previous = [*previous, model]
         stream.seek(0)
         stream.write(dumps(previous))
     else:
         stream.write(dumps(model))
 
 
-def _models_equal(a: Any, b: Model) -> bool:
+def _models_equal(a: object, b: object) -> bool:
     try:
         assert_models_deeply_equal(a, b)
         return True
@@ -415,10 +444,10 @@ def _models_equal(a: Any, b: Model) -> bool:
 
 
 def _purge(
-    original: Any,
+    original: object,
     model: Model,
     equality: Callable[[Model, Model], bool],
-) -> Any:
+) -> object:
     if isinstance(original, list):
         return [
             _purge(item, model, equality) for item in original

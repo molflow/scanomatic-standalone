@@ -9,7 +9,7 @@ from scanomatic.io.logger import get_logger
 _logger = get_logger("Legacy compatibility")
 
 
-def patch_image_file_names_by_interval(path, interval=20.0):
+def patch_image_file_names_by_interval(path: str, interval: float = 20.0) -> None:
     """
 
     :param path: Directory containing the images.

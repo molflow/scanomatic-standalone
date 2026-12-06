@@ -1,8 +1,9 @@
-from enum import Enum, auto
 from collections.abc import Sequence
+from enum import Enum, auto
 from typing import Optional
 
 from scanomatic.generics.model import Model
+from scanomatic.models import PinningFormats
 from scanomatic.models.fixture_models import FixtureModel
 
 
@@ -34,17 +35,17 @@ class CompileInstructionsModelFields(Enum):
 class CompileInstructionsModel(Model):
     def __init__(
         self,
-        compile_action=COMPILE_ACTION.InitiateAndSpawnAnalysis,
-        start_time=0.0,
+        compile_action: COMPILE_ACTION = COMPILE_ACTION.InitiateAndSpawnAnalysis,
+        start_time: float = 0.0,
         images: Optional[Sequence["CompileImageModel"]] = None,
-        path="",
-        start_condition="",
-        fixture_type=FIXTURE.Local,
-        fixture_name=None,
-        email="",
-        overwrite_pinning_matrices=None,
-        cell_count_calibration_id="default",
-    ):
+        path: str = "",
+        start_condition: str = "",
+        fixture_type: FIXTURE = FIXTURE.Local,
+        fixture_name: str | None = None,
+        email: str = "",
+        overwrite_pinning_matrices: PinningFormats | None = None,
+        cell_count_calibration_id: str = "default",
+    ) -> None:
         self.compile_action: COMPILE_ACTION = compile_action
         self.images: list[CompileImageModel] = list(images or ())
         self.path: str = path
@@ -70,7 +71,7 @@ class CompileImageModel(Model):
         index: int = -1,
         path: str = "",
         time_stamp: float = 0.0,
-    ):
+    ) -> None:
         self.index: int = index
         self.path: str = path
         self.time_stamp: float = time_stamp
@@ -88,7 +89,7 @@ class CompileImageAnalysisModel(Model):
         *,
         image: CompileImageModel,
         fixture: FixtureModel,
-    ):
+    ) -> None:
         self.image: CompileImageModel = image
         self.fixture: FixtureModel = fixture
         super().__init__()

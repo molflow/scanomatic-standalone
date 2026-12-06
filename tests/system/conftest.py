@@ -1,39 +1,30 @@
+from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
-import requests
+from pytest_docker.plugin import Services
 from selenium import webdriver
+from selenium.webdriver.remote.webdriver import WebDriver
+
+from tests.system.http import wait_for_json
 
 
 @pytest.fixture(scope='session')
-def docker_compose_file(pytestconfig):
+def docker_compose_file(pytestconfig: pytest.Config) -> list[str]:
     return [
-        str(pytestconfig.rootdir.join('docker-compose.yml')),
+        str(pytestconfig.rootpath.joinpath('docker-compose.yml')),
         str(Path(__file__).parent / 'docker-compose.override.yml'),
     ]
 
 
 @pytest.fixture(scope='session')
-def scanomatic(docker_ip, docker_services):
-    def is_responsive(url: str) -> bool:
-        try:
-            response = requests.get(url)
-            response.raise_for_status()
-        except requests.RequestException:
-            return False
-        else:
-            return True
-
-    url = 'http://{}:{}'.format(
-        docker_ip,
-        docker_services.port_for('scanomatic', 5000),
-    )
-    docker_services.wait_until_responsive(
-        timeout=30, pause=0.1,
-        check=lambda: (
-            is_responsive(url + '/fixtures')
-            and is_responsive(url + '/api/status/server')
-        ),
+def scanomatic(docker_services: Services) -> str:
+    url = f'http://127.0.0.1:{docker_services.port_for("scanomatic", 5000)}'
+    wait_for_json(
+        url + '/api/status/server',
+        lambda status: 'QueueLength' in status
+        and status.get('ServerUpTime') not in (None, '', 'Not Running'),
+        timeout=45,
     )
     return url
 
@@ -43,7 +34,7 @@ def scanomatic(docker_ip, docker_services):
     ids=['chrome', 'firefox'],
     params=[webdriver.Chrome, webdriver.Firefox],
 )
-def browser(request):
+def browser(request: pytest.FixtureRequest) -> Iterator[WebDriver]:
     driver = request.param()
     yield driver
-    driver.close()
+    driver.quit()

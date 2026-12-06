@@ -1,13 +1,13 @@
 import warnings
 
 import numpy as np
-from scipy.ndimage import (  # type: ignore
+from scipy.ndimage import (
     binary_dilation,
     binary_erosion,
     gaussian_filter,
     median_filter
 )
-from skimage import filters as ski_filter  # type: ignore
+from skimage import filters as ski_filter
 
 from scanomatic.data_processing.convolution import FilterArray
 
@@ -17,9 +17,9 @@ class AnalysisRecipeAbstraction:
 
     def __init__(
         self,
-        parent: "AnalysisRecipeAbstraction" = None,
+        parent: "AnalysisRecipeAbstraction | None" = None,
         description: str = "",
-    ):
+    ) -> None:
         self.analysis_order: list["AnalysisRecipeAbstraction"] = [self]
         self.description = description
         if parent is not None:
@@ -63,7 +63,7 @@ class AnalysisRecipeAbstraction:
 
 class AnalysisRecipeEmpty(AnalysisRecipeAbstraction):
 
-    def __init__(self, parent: "AnalysisRecipeAbstraction" = None):
+    def __init__(self, parent: "AnalysisRecipeAbstraction | None" = None) -> None:
 
         super(AnalysisRecipeEmpty, self).__init__(
             parent,
@@ -78,7 +78,7 @@ class AnalysisThresholdOtsu(AnalysisRecipeAbstraction):
         self,
         parent: "AnalysisRecipeAbstraction",
         threshold_unit_adjust: float = 0.0,
-    ):
+    ) -> None:
         super(AnalysisThresholdOtsu, self).__init__(
             parent,
             description="Otsu Threshold",
@@ -107,7 +107,7 @@ class AnalysisRecipeErode(AnalysisRecipeAbstraction):
         [0, 0, 1, 0, 0]
     ])
 
-    def __init__(self, parent: "AnalysisRecipeAbstraction"):
+    def __init__(self, parent: "AnalysisRecipeAbstraction") -> None:
         super(AnalysisRecipeErode, self).__init__(
             parent,
             description="Binary Erode",
@@ -124,7 +124,7 @@ class AnalysisRecipeErodeSmall(AnalysisRecipeAbstraction):
         [0, 1, 0]
     ])
 
-    def __init__(self, parent: "AnalysisRecipeAbstraction"):
+    def __init__(self, parent: "AnalysisRecipeAbstraction") -> None:
         super(AnalysisRecipeErodeSmall, self).__init__(
             parent,
             description="Binary Erode (small)",
@@ -154,7 +154,7 @@ class AnalysisRecipeDilate(AnalysisRecipeAbstraction):
         self,
         parent: "AnalysisRecipeAbstraction",
         iterations: int = 4,
-    ):
+    ) -> None:
         super(AnalysisRecipeDilate, self).__init__(
             parent,
             description="Binary Dilate",
@@ -169,7 +169,7 @@ class AnalysisRecipeDilate(AnalysisRecipeAbstraction):
 
 
 class AnalysisRecipeGauss2(AnalysisRecipeAbstraction):
-    def __init__(self, parent: "AnalysisRecipeAbstraction"):
+    def __init__(self, parent: "AnalysisRecipeAbstraction") -> None:
         super(AnalysisRecipeGauss2, self).__init__(
             parent,
             description="Gaussian size 2",
@@ -180,7 +180,7 @@ class AnalysisRecipeGauss2(AnalysisRecipeAbstraction):
 
 
 class AnalysisRecipeMedianFilter(AnalysisRecipeAbstraction):
-    def __init__(self, parent: "AnalysisRecipeAbstraction"):
+    def __init__(self, parent: "AnalysisRecipeAbstraction") -> None:
         super(AnalysisRecipeMedianFilter, self).__init__(
             parent,
             description="Median Filter",

@@ -9,8 +9,8 @@ assignees: ''
 
 # 📋 Background
 
-Ipsum lorem...
+Describe what you are trying to do and which part of Scan-o-Matic you are using.
 
 # ❓ Questions
-- A?
-- B?
+
+What would you like clarified?

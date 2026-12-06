@@ -1,5 +1,6 @@
 from datetime import timedelta
 from io import BytesIO
+from pathlib import Path
 
 import pytest
 
@@ -8,7 +9,7 @@ from scanomatic.models.scan import Scan
 
 
 @pytest.fixture
-def scan():
+def scan() -> Scan:
     return Scan(
         image=BytesIO(b'I am an image'),
         index=42,
@@ -16,16 +17,17 @@ def scan():
     )
 
 
-def test_add_scan(tmpdir, scan: Scan):
-    projectstore = ScanStore(str(tmpdir))
-    projectdir = tmpdir.mkdir('my').mkdir('pr0ject')
+def test_add_scan(tmp_path: Path, scan: Scan) -> None:
+    projectstore = ScanStore(str(tmp_path))
+    projectdir = tmp_path / 'my' / 'pr0ject'
+    projectdir.mkdir(parents=True)
     projectstore.add_scan('my/pr0ject', scan)
-    imagepath = projectdir.join('pr0ject_0042_1234.5679.tiff')
-    assert imagepath in projectdir.listdir()
-    assert imagepath.read_binary() == b'I am an image'
+    imagepath = projectdir / 'pr0ject_0042_1234.5679.tiff'
+    assert imagepath.is_file()
+    assert imagepath.read_bytes() == b'I am an image'
 
 
-def test_add_scan_unknown_project(tmpdir, scan: Scan):
-    projectstore = ScanStore(str(tmpdir))
+def test_add_scan_unknown_project(tmp_path: Path, scan: Scan) -> None:
+    projectstore = ScanStore(str(tmp_path))
     with pytest.raises(UnknownProjectError):
         projectstore.add_scan('unknown/pr0ject', scan)

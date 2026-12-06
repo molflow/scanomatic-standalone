@@ -1,10 +1,9 @@
-XML Schema
-==========
+Legacy XML Schema
+=================
 
-The output of the analysis is available as XML files for compatibility should
-there be an interest in developing tools without needing python support.
-If the possibility of using python and the ``numpy`` package exists, these
-outputs should be preferred.
+This reference describes XML exports from earlier versions of Scan-o-Matic.
+Current analysis writes NumPy files such as ``image_0_data.npy`` and
+``time_data.npy``. The Quality Control interface can export phenotypes as CSV.
 
 There is a short tag-name and a long tag-name version of otherwise identical
 schemas.

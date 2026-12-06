@@ -1,7 +1,9 @@
 FROM node:22 AS npmbuilder
-COPY . /src
 WORKDIR /src
+COPY package.json package-lock.json ./
 RUN npm ci
+COPY .babelrc webpack.config.js ./
+COPY scanomatic/ui_server_data/ scanomatic/ui_server_data/
 RUN npm run build
 
 FROM python:3.13 AS wheelbuilder

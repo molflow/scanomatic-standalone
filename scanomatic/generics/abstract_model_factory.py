@@ -1,9 +1,20 @@
 import copy
-import types
-import warnings
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from enum import Enum
 from logging import Logger
-from typing import Any, Optional, Type, Union, cast
+from typing import (
+    TYPE_CHECKING,
+    Generic,
+    Never,
+    Optional,
+    SupportsFloat,
+    SupportsIndex,
+    Type,
+    TypeGuard,
+    TypeVar,
+    Union,
+    cast,
+)
 
 from scanomatic.generics.model import Model
 from scanomatic.io.logger import get_logger
@@ -13,7 +24,13 @@ class UnserializationError(ValueError):
     pass
 
 
-def float_list_serializer(enforce=None, serialize=None):
+FloatInput = str | bytes | bytearray | SupportsFloat | SupportsIndex
+
+
+def float_list_serializer(
+    enforce: Iterable[FloatInput] | None = None,
+    serialize: object = None,
+) -> list[FloatInput] | list[float] | str | None:
     if enforce is not None:
         if isinstance(enforce, str):
             try:
@@ -22,13 +39,12 @@ def float_list_serializer(enforce=None, serialize=None):
                 raise UnserializationError(
                     "Could not parse '{0}' as float list".format(enforce),
                 )
-        elif isinstance(enforce, list):
-            return [
-                float(e) for i, e in enumerate(enforce)
-                if e or i < len(enforce) - 1
-            ]
-        else:
-            return list(enforce)
+        items = list(enforce)
+        if isinstance(enforce, list):
+            if items and not items[-1]:
+                items.pop()
+            return [float(item) for item in items]
+        return items
 
     elif serialize is not None:
 
@@ -36,7 +52,9 @@ def float_list_serializer(enforce=None, serialize=None):
             return serialize
         else:
             try:
-                return ", ".join((str(e) for e in serialize))
+                if isinstance(serialize, Iterable):
+                    return ", ".join(str(e) for e in serialize)
+                return str(serialize)
             except TypeError:
                 return str(serialize)
 
@@ -44,7 +62,10 @@ def float_list_serializer(enforce=None, serialize=None):
         return None
 
 
-def email_serializer(enforce=None, serialize=None) -> str:
+def email_serializer(
+    enforce: Sequence[str] | None = None,
+    serialize: Sequence[str] | None = None,
+) -> str:
     if enforce is not None:
         if isinstance(enforce, str):
             return enforce
@@ -60,10 +81,36 @@ def email_serializer(enforce=None, serialize=None) -> str:
     return ''
 
 
-def _get_coordinates_and_items_to_validate(structure, obj):
+def _field_settings(value: object) -> dict[str, object]:
+    if isinstance(value, Model):
+        return {key: value[key] for key in value.keys()}
+    if not isinstance(value, Mapping):
+        raise TypeError("Expected a mapping for a model field")
+    result: dict[str, object] = {}
+    for key, item in value.items():
+        if not isinstance(key, str):
+            raise TypeError("Expected a string model field name")
+        result[key] = item
+    return result
+
+
+def _is_model_type(value: object) -> TypeGuard[type[Model]]:
+    return isinstance(value, type) and issubclass(value, Model)
+
+
+def _is_sequence_serializer(value: object) -> TypeGuard[tuple[type, ...]]:
+    return isinstance(value, tuple) and all(isinstance(item, type) for item in value)
+
+
+def _get_coordinates_and_items_to_validate(
+    structure: tuple[type, ...],
+    obj: object,
+) -> Iterator[tuple[tuple[object, ...], object]]:
     if obj is None or obj is False and structure[0] is not bool:
         return
 
+    if not isinstance(obj, Iterable):
+        raise TypeError("Expected an iterable serialized field")
     is_next_to_leaf = len(structure) == 2
     iterator = iter(obj.items()) if isinstance(obj, dict) else enumerate(obj)
 
@@ -88,57 +135,58 @@ def _get_coordinates_and_items_to_validate(structure, obj):
         pass
 
 
-def _update_object_at(obj, coordinate, value) -> None:
-
-    if obj is None or obj is False:
-        warnings.warn(
-            "Can't update None using coordinate {0} and value '{1}'".format(
-                coordinate,
-                value,
-            )
-        )
-    if len(coordinate) == 1:
-        obj[coordinate[0]] = value
+def _update_object_at(obj: object, coordinate: tuple[object, ...], value: object) -> None:
+    pos, *rest = coordinate
+    if isinstance(obj, list) and isinstance(pos, int):
+        sequence = cast(list[object], obj)
+        if rest:
+            _update_object_at(sequence[pos], tuple(rest), value)
+        else:
+            sequence[pos] = value
+    elif isinstance(obj, dict):
+        mapping = cast(dict[object, object], obj)
+        if rest:
+            _update_object_at(mapping[pos], tuple(rest), value)
+        else:
+            mapping[pos] = value
     else:
-        _update_object_at(obj[coordinate[0]], coordinate[1:], value)
+        raise TypeError(f"Cannot update serialized field at {coordinate}")
 
 
-def _toggle_tuple(structure, obj, locked):
-    is_next_to_leaf = len(structure) == 2
+def _toggle_tuple(structure: tuple[type, ...], obj: object, locked: bool) -> object:
     if obj is None or obj is False and structure[0] is not bool:
         return None
-    elif structure[0] is tuple:
-
-        if not locked:
-            obj = list(obj)
-        if not is_next_to_leaf:
-            for idx, item in enumerate(obj):
-                obj[idx] = _toggle_tuple(structure[1:], item, locked)
-        if locked:
-            obj = tuple(obj)
-    elif not is_next_to_leaf:
-        try:
-            iterator = (
-                iter(obj.items()) if isinstance(obj, dict) else enumerate(obj)
-            )
-            for pos, item in iterator:
-                obj[pos] = _toggle_tuple(structure[1:], item, locked)
-
-        except TypeError:
-            pass
+    if structure[0] is tuple:
+        if not isinstance(obj, Iterable):
+            raise TypeError("Expected an iterable for a tuple field")
+        items = list(obj)
+        if len(structure) > 2:
+            items = [_toggle_tuple(structure[1:], item, locked) for item in items]
+        return tuple(items) if locked else items
+    if len(structure) > 2:
+        if isinstance(obj, list):
+            return [_toggle_tuple(structure[1:], item, locked) for item in obj]
+        if isinstance(obj, dict):
+            return {key: _toggle_tuple(structure[1:], item, locked) for key, item in obj.items()}
     return obj
 
 
 SubFactoryDict = dict[Type[Model], Type["AbstractModelFactory"]]
 
 
-class AbstractModelFactory:
-    _LOGGER = None
-    MODEL = Model
-    _SUB_FACTORIES: SubFactoryDict = {}
-    STORE_SECTION_SERIALIZERS: dict[str, Any] = {}
+ModelT = TypeVar("ModelT", bound=Model)
 
-    def __new__(cls, *args):
+
+class AbstractModelFactory(Generic[ModelT]):
+    _LOGGER = None
+    if TYPE_CHECKING:
+        MODEL: type[ModelT]
+    else:
+        MODEL = Model
+    _SUB_FACTORIES: SubFactoryDict = {}
+    STORE_SECTION_SERIALIZERS: Mapping[str, type | tuple[type, ...] | Callable[..., object]] = {}
+
+    def __new__(cls, *args: object) -> Never:
         raise Exception("This class is static, can't be instantiated")
 
     @classmethod
@@ -149,23 +197,17 @@ class AbstractModelFactory:
         return cls._LOGGER
 
     @classmethod
-    def get_default_model(cls) -> Model:
-        def is_model(obj: Any):
-            try:
-                return issubclass(obj, Model) and obj is not Model
-            except TypeError:
-                return False
-
+    def get_default_model(cls) -> ModelT:
         defaults = {
             k: cls._SUB_FACTORIES[v].create()
             for k, v in
             cls.STORE_SECTION_SERIALIZERS.items()
-            if is_model(v)
+            if _is_model_type(v) and v is not Model
         }
         return cls.MODEL(**defaults)
 
     @classmethod
-    def verify_correct_model(cls, model) -> bool:
+    def verify_correct_model(cls, model: object) -> TypeGuard[ModelT]:
         if not isinstance(model, cls.MODEL):
             raise TypeError(
                 f"Wrong model for factory {cls.MODEL} is not a {model}",
@@ -174,7 +216,7 @@ class AbstractModelFactory:
         return True
 
     @classmethod
-    def create(cls, **settings) -> Model:
+    def create(cls, **settings: object) -> ModelT:
         valid_keys = tuple(cls.get_default_model().keys())
 
         cls.drop_keys(settings, valid_keys)
@@ -186,7 +228,7 @@ class AbstractModelFactory:
         return cls.MODEL(**settings)
 
     @classmethod
-    def all_keys_valid(cls, keys) -> bool:
+    def all_keys_valid(cls, keys: Iterable[object]) -> bool:
         expected = set(cls.get_default_model().keys())
         return (
             expected.issuperset(keys)
@@ -196,7 +238,7 @@ class AbstractModelFactory:
     @classmethod
     def drop_keys(
         cls,
-        settings: dict[str, Any],
+        settings: dict[str, object],
         valid_keys: Sequence[str],
     ) -> None:
         keys = tuple(settings.keys())
@@ -212,7 +254,7 @@ class AbstractModelFactory:
                 del settings[key]
 
     @classmethod
-    def enforce_serializer_type(cls, settings, keys=tuple()):
+    def enforce_serializer_type(cls, settings: dict[str, object], keys: Iterable[str] = ()) -> None:
         """Especially good for enums and Models
 
         :param settings:
@@ -220,7 +262,7 @@ class AbstractModelFactory:
         :return:
         """
 
-        def _enforce_model(factory, obj):
+        def _enforce_model(factory: type[AbstractModelFactory], obj: object) -> Model | None:
             factories = tuple(
                 f for f in list(cls._SUB_FACTORIES.values()) if f != factory
             )
@@ -228,7 +270,7 @@ class AbstractModelFactory:
             while True:
                 if factory in list(cls._SUB_FACTORIES.values()):
                     try:
-                        return factory.create(**obj)
+                        return factory.create(**_field_settings(obj))
                     except TypeError as e:
                         cls.get_logger().warning(
                             f"Could not use {factory} on key {obj} to create sub-class",  # noqa: E501
@@ -241,28 +283,30 @@ class AbstractModelFactory:
                 else:
                     break
 
-        def _enforce_other(dtype, obj):
+        def _enforce_other(dtype: type, obj: object) -> object:
             if obj is None or obj is False and dtype is not bool:
                 return None
             elif (
                 isinstance(dtype, type)
                 and issubclass(dtype, AbstractModelFactory)
             ):
-                if isinstance(dtype, dtype.MODEL):
+                if isinstance(obj, dtype.MODEL):
                     return obj
                 else:
                     try:
-                        return dtype.create(**obj)
+                        return dtype.create(**_field_settings(obj))
                     except AttributeError:
                         cls.get_logger().error(
                             f"Contents mismatch between factory {dtype} and model data '{obj}'",  # noqa: E501
                         )
                         return obj
             try:
-                return cast(Callable, dtype)(obj)
+                return dtype(obj)
             except (AttributeError, ValueError, TypeError):
                 try:
-                    return cast(Sequence, dtype)[obj]
+                    if not isinstance(obj, str) or not issubclass(dtype, Enum):
+                        raise TypeError
+                    return dtype[obj]
                 except (AttributeError, KeyError, IndexError, TypeError):
                     cls.get_logger().error(
                         "Having problems enforcing '{0}' to be type '{1}' in supplied settings '{2}'.".format(  # noqa: E501
@@ -285,18 +329,19 @@ class AbstractModelFactory:
                     )
                 continue
 
-            if isinstance(cls.STORE_SECTION_SERIALIZERS[key], tuple):
+            serializer = cls.STORE_SECTION_SERIALIZERS[key]
+            if _is_sequence_serializer(serializer):
 
                 ref_settings = copy.deepcopy(settings[key])
                 settings[key] = _toggle_tuple(
-                    cls.STORE_SECTION_SERIALIZERS[key],
+                    serializer,
                     settings[key],
                     False,
                 )
-                dtype_leaf = cls.STORE_SECTION_SERIALIZERS[key][-1]
+                dtype_leaf = serializer[-1]
                 for coord, item in (
                     _get_coordinates_and_items_to_validate(
-                        cls.STORE_SECTION_SERIALIZERS[key],
+                        serializer,
                         ref_settings
                     )
                 ):
@@ -320,24 +365,18 @@ class AbstractModelFactory:
                         )
 
                 settings[key] = _toggle_tuple(
-                    cls.STORE_SECTION_SERIALIZERS[key],
+                    serializer,
                     settings[key],
                     True,
                 )
 
-            elif isinstance(
-                cls.STORE_SECTION_SERIALIZERS[key],
-                types.FunctionType,
-            ):
-                settings[key] = cls.STORE_SECTION_SERIALIZERS[key](
+            elif not isinstance(serializer, (tuple, type)):
+                settings[key] = serializer(
                     enforce=settings[key],
                 )
 
-            elif not isinstance(
-                settings[key],
-                cls.STORE_SECTION_SERIALIZERS[key],
-            ):
-                dtype = cls.STORE_SECTION_SERIALIZERS[key]
+            elif isinstance(serializer, type) and not isinstance(settings[key], serializer):
+                dtype = serializer
                 if (
                     isinstance(dtype, type)
                     and issubclass(dtype, Model)
@@ -352,80 +391,47 @@ class AbstractModelFactory:
             # else it is already correct type
 
     @classmethod
-    def to_dict(cls, model) -> dict:
-        model_as_dict = dict(**model)
-        for k in list(model_as_dict.keys()):
-            if k not in cls.STORE_SECTION_SERIALIZERS:
-                del model_as_dict[k]
-            elif (
-                k in cls.STORE_SECTION_SERIALIZERS
-                and isinstance(
-                    cls.STORE_SECTION_SERIALIZERS[k],
-                    types.FunctionType,
-                )
-            ):
-                model_as_dict[k] = cls.STORE_SECTION_SERIALIZERS[k](
-                    serialize=model_as_dict[k],
-                )
-            elif isinstance(model_as_dict[k], Model):
-                if type(model_as_dict[k]) in cls._SUB_FACTORIES:
-                    model_as_dict[k] = cls._SUB_FACTORIES[
-                        type(model_as_dict[k])
-                    ].to_dict(model_as_dict[k])
-                else:
-                    model_as_dict[k] = AbstractModelFactory.to_dict(
-                        model_as_dict[k]
-                    )
-            elif (
-                k in cls.STORE_SECTION_SERIALIZERS
-                and isinstance(cls.STORE_SECTION_SERIALIZERS[k], tuple)
-            ):
-                dtype = cls.STORE_SECTION_SERIALIZERS[k]
-                dtype_leaf = dtype[-1]
-                model_as_dict[k] = _toggle_tuple(dtype, model_as_dict[k], False)
-                if (
-                    isinstance(dtype_leaf, type)
-                    and issubclass(dtype_leaf, Model)
-                ):
-                    for coord, item in _get_coordinates_and_items_to_validate(
-                        dtype,
-                        model_as_dict[k]
-                    ):
-                        _update_object_at(
-                            model_as_dict[k],
-                            coord,
-                            cls._SUB_FACTORIES[dtype_leaf].to_dict(item),
-                        )
-                model_as_dict[k] = _toggle_tuple(dtype, model_as_dict[k], True)
-
+    def to_dict(cls, model: Model) -> dict[str, object]:
+        model_as_dict: dict[str, object] = {}
+        for key in model.keys():
+            if key not in cls.STORE_SECTION_SERIALIZERS:
+                continue
+            serializer = cls.STORE_SECTION_SERIALIZERS[key]
+            value = model[key]
+            if not isinstance(serializer, (tuple, type)):
+                value = serializer(serialize=value)
+            elif isinstance(value, Model):
+                factory = cls._SUB_FACTORIES.get(type(value), AbstractModelFactory)
+                value = factory.to_dict(value)
+            elif _is_sequence_serializer(serializer):
+                value = _toggle_tuple(serializer, value, False)
+                leaf = serializer[-1]
+                if issubclass(leaf, Model):
+                    for coord, item in _get_coordinates_and_items_to_validate(serializer, value):
+                        if not isinstance(item, Model):
+                            raise TypeError(f"Expected a model in field {key}")
+                        _update_object_at(value, coord, cls._SUB_FACTORIES[leaf].to_dict(item))
+                value = _toggle_tuple(serializer, value, True)
+            model_as_dict[key] = value
         return model_as_dict
 
     @classmethod
-    def populate_with_default_submodels(cls, obj: Union[dict, Model]) -> None:
-        """Keys missing models/having None will get default instances of that
-        field if possible."""
-
-        for key in cls.STORE_SECTION_SERIALIZERS:
-            if (
-                (key not in obj or obj[key] is None)
-                and cls.STORE_SECTION_SERIALIZERS[key] in cls._SUB_FACTORIES
-            ):
-                obj[key] = cls._SUB_FACTORIES[
-                    cls.STORE_SECTION_SERIALIZERS[key]
-                ].get_default_model()
+    def populate_with_default_submodels(cls, obj: dict[str, object] | Model) -> None:
+        """Fill absent submodels using their factory defaults."""
+        for key, serializer in cls.STORE_SECTION_SERIALIZERS.items():
+            if isinstance(serializer, type) and issubclass(serializer, Model) and serializer in cls._SUB_FACTORIES:
+                if key not in obj or obj[key] is None:
+                    obj[key] = cls._SUB_FACTORIES[serializer].get_default_model()
 
     @classmethod
     def contains_model_type(
         cls,
         key: str,
-    ) -> tuple[
-        bool,
-        Optional[Union[SubFactoryDict, tuple[Any, ...]]]
-    ]:
+    ) -> tuple[bool, Optional[Union[SubFactoryDict, tuple[type | SubFactoryDict, ...]]]]:
         type_def = cls.STORE_SECTION_SERIALIZERS.get(key)
         if type_def is None:
             return False, None
-        elif isinstance(type_def, tuple):
+        elif _is_sequence_serializer(type_def):
             if Model in type_def:
                 return True, tuple(
                     cls._SUB_FACTORIES if td is Model else td
@@ -435,7 +441,7 @@ class AbstractModelFactory:
                 any(issubclass(td, Model) for td in type_def),
                 tuple(
                     {td: cls._SUB_FACTORIES[td]}
-                    if issubclass(td, Model) else td for td in type_def
+                    if _is_model_type(td) else td for td in type_def
                 )
             )
         elif isinstance(type_def, Type):
@@ -449,7 +455,7 @@ class AbstractModelFactory:
 
 
 def rename_setting(
-    settings: dict[str, Any],
+    settings: dict[str, object],
     old_name: str,
     new_name: str,
 ) -> None:

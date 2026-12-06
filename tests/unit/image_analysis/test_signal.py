@@ -4,7 +4,7 @@ from scanomatic.image_analysis import signal
 
 class TestGetSignalEdges:
 
-    def test_works_with_useful_data(self):
+    def test_works_with_useful_data(self) -> None:
         observed_to_expected_index_map = np.array([
             0, 0, 0, 0, 0, 0, 0, 1, 2, 2, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 8,
             9, 9, 10, 10, 11, 11, 11, 12, 12, 13, 13, 14, 14, 14, 15, 15, 16,
@@ -47,7 +47,7 @@ class TestGetSignalEdges:
         assert len(edges) == 24
         assert np.isfinite(edges).sum() == 17
 
-    def test_no_signal_returns_none(self):
+    def test_no_signal_returns_none(self) -> None:
         edges = signal.get_signal_edges(
             np.array([]),
             np.array([]),
@@ -58,7 +58,7 @@ class TestGetSignalEdges:
         assert len(edges) == 24
         assert not np.isfinite(edges).any()
 
-    def test_no_finite_deltas(self):
+    def test_no_finite_deltas(self) -> None:
         observed_to_expected_index_map = np.array([
             0, 0, 0, 0, 0, 0, 0, 1, 2, 2, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 8,
             9, 9, 10, 10, 11, 11, 11, 12, 12, 13, 13, 14, 14, 14, 15, 15, 16,

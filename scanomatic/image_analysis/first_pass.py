@@ -1,14 +1,13 @@
-from typing import Any
-from scanomatic.image_analysis.first_pass_image import FixtureImage
+from scanomatic.image_analysis.first_pass_image import FixtureImage, FixtureIssues
 from scanomatic.io import jsonizer
 from scanomatic.io.fixtures import FixtureSettings
 from scanomatic.io.logger import get_logger
 from scanomatic.models.compile_project_model import (
     CompileImageAnalysisModel,
-    CompileImageModel
+    CompileImageModel,
 )
 from scanomatic.models.factories.compile_project_factory import (
-    CompileImageAnalysisFactory
+    CompileImageAnalysisFactory,
 )
 
 _logger = get_logger("1st Pass Analysis")
@@ -21,7 +20,7 @@ class MarkerDetectionFailed(Exception):
 def analyse(
     compile_image_model: CompileImageModel,
     fixture_settings: FixtureSettings,
-    issues: dict[str, Any],
+    issues: FixtureIssues,
 ) -> CompileImageAnalysisModel:
     compile_analysis_model = CompileImageAnalysisFactory.create(
         image=compile_image_model,

@@ -1,18 +1,16 @@
 import os
 import uuid
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from configparser import ConfigParser, NoOptionError, NoSectionError
-from typing import Any, Literal, Optional, Type, Union
+from typing import Literal, Optional, Type, TypeVar, Union
 
 import scanomatic.models.scanning_model as scanning_model
 from scanomatic.generics.abstract_model_factory import AbstractModelFactory
 from scanomatic.generics.model import Model
 from scanomatic.generics.singleton import SingeltonOneInit
-from scanomatic.io.jsonizer import copy, dump, load_first
+from scanomatic.io.jsonizer import copy, dump, load_first_model
 from scanomatic.io.logger import get_logger
-from scanomatic.models.factories.settings_factories import (
-    ApplicationSettingsFactory
-)
+from scanomatic.models.factories.settings_factories import ApplicationSettingsFactory
 from scanomatic.models.settings_models import (
     ApplicationSettingsModel,
     HardwareResourceLimitsModel,
@@ -24,10 +22,13 @@ from scanomatic.models.settings_models import (
 )
 
 from . import paths, power_manager
+from .power_manager import PowerManagerNull
+
+T = TypeVar("T")
 
 MinMaxModelSettings = dict[
     Type[Model],
-    dict[Literal['min', 'max'], dict[str, Any]]
+    dict[Literal['min', 'max'], dict[str, int | float | None]]
 ]
 
 
@@ -35,7 +36,7 @@ class Config(SingeltonOneInit):
     SCANNER_PATTERN = "Scanner {0}"
     POWER_DEFAULT = power_manager.POWER_MODES.Toggle
 
-    def __one_init__(self):
+    def __one_init__(self) -> None:
         self._paths = paths.Paths()
         self._logger = get_logger("Application Config")
         # TODO: Extend functionality to toggle to remote connect
@@ -69,7 +70,13 @@ class Config(SingeltonOneInit):
         self.reload_settings()
 
     @staticmethod
-    def _safe_get(conf_parser, section, key, default, type):
+    def _safe_get(
+        conf_parser: ConfigParser,
+        section: str,
+        key: str,
+        default: T | None,
+        type: Callable[[str], T],
+    ) -> T | None:
         try:
             return type(conf_parser.get(section, key))
         except (NoOptionError, NoSectionError):
@@ -104,7 +111,7 @@ class Config(SingeltonOneInit):
         return self._settings.computer_human_name
 
     @computer_human_name.setter
-    def computer_human_name(self, value: str):
+    def computer_human_name(self, value: str) -> None:
         self._settings.computer_human_name = str(value)
 
     @property
@@ -112,7 +119,7 @@ class Config(SingeltonOneInit):
         return self._settings.number_of_scanners
 
     @number_of_scanners.setter
-    def number_of_scanners(self, value: Any) -> None:
+    def number_of_scanners(self, value: object) -> None:
         if isinstance(value, str):
             try:
                 value = int(value)
@@ -161,7 +168,7 @@ class Config(SingeltonOneInit):
         return self._settings.scanner_sockets
 
     @property
-    def application_settings(self) -> Optional[ApplicationSettingsModel]:
+    def application_settings(self) -> ApplicationSettingsModel:
         return self._settings
 
     def model_copy(self) -> ApplicationSettingsModel:
@@ -177,18 +184,12 @@ class Config(SingeltonOneInit):
         return None
 
     def reload_settings(self) -> None:
-        if os.path.isfile(self._paths.config_main_app):
-            self._settings = load_first(self._paths.config_main_app)
-            if self._settings is None:
-                self._settings = ApplicationSettingsFactory.create()
-        else:
-            self._settings = ApplicationSettingsFactory.create()
-
-        if not self._settings:
-            self._logger.info(
-                "We'll use default settings for now.",
-            )
-            self._settings = ApplicationSettingsFactory.create()
+        path = self._paths.config_main_app
+        saved = load_first_model(path, ApplicationSettingsModel) if os.path.isfile(path) else None
+        if saved is None:
+            self._logger.info("Using default settings")
+            saved = ApplicationSettingsFactory.create()
+        self._settings = saved
 
         if self._use_local_rpc_settings:
             self.apply_local_rpc_settings()
@@ -228,7 +229,7 @@ class Config(SingeltonOneInit):
             self._settings.rpc_server.admin = self._generate_admin_uuid()
         else:
             if not self._settings.rpc_server.admin:
-                self._settings.rpc_server = self._generate_admin_uuid()
+                self._settings.rpc_server.admin = self._generate_admin_uuid()
 
     def _generate_admin_uuid(self) -> Optional[str]:
         val = str(uuid.uuid1())
@@ -262,7 +263,7 @@ class Config(SingeltonOneInit):
             return self.scanner_sockets[scanner_name]
         return None
 
-    def get_pm(self, socket: Optional[int]):
+    def get_pm(self, socket: Optional[int]) -> PowerManagerNull:
         if socket is None or socket < 1 or socket > 4:
             self._logger.error("Socket '{0}' is unknown, {1} known".format(
                 socket,
@@ -277,10 +278,15 @@ class Config(SingeltonOneInit):
                 dict(**self.power_manager),
             ),
         )
-        return self._PM(socket, **self.power_manager)
+        settings = self.power_manager
+        return self._PM(
+            socket, power_mode=settings.power_mode, name=settings.name,
+            host=settings.host, password=settings.password,
+            verify_name=settings.verify_name, mac=settings.mac,
+        )
 
-    def get_min_model(self, model: Model, factory: Type[AbstractModelFactory]):
+    def get_min_model(self, model: Model, factory: Type[AbstractModelFactory]) -> Model:
         return factory.create(**self._minMaxModels[type(model)]['min'])
 
-    def get_max_model(self, model: Model, factory: Type[AbstractModelFactory]):
+    def get_max_model(self, model: Model, factory: Type[AbstractModelFactory]) -> Model:
         return factory.create(**self._minMaxModels[type(model)]['max'])

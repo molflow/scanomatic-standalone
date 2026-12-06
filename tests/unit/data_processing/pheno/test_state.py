@@ -1,17 +1,14 @@
 from collections import deque
 from dataclasses import asdict
-from typing import Any, Optional, Union, cast
+from typing import Optional, Union
 
 import numpy as np
 import pytest
 
 from scanomatic.data_processing.growth_phenotypes import Phenotypes
-from scanomatic.data_processing.norm import NormState, Offsets
+from scanomatic.data_processing.norm import NormState, OffsetMask, Offsets
 from scanomatic.data_processing.phases.features import CurvePhaseMetaPhenotypes
-from scanomatic.data_processing.pheno.state import (
-    PhenotyperSettings,
-    PhenotyperState
-)
+from scanomatic.data_processing.pheno.state import PhenotyperSettings, PhenotyperState, UndoAction
 from scanomatic.data_processing.phenotypes import PhenotypeDataType
 from scanomatic.generics.phenotype_filter import FilterArray
 from scanomatic.io.meta_data import MetaData2
@@ -19,18 +16,18 @@ from scanomatic.io.meta_data import MetaData2
 
 def check_none(
     key: str,
-    value: Optional[Any],
+    value: object,
     expect_none: bool,
 ) -> Optional[str]:
     if (value is None) is expect_none:
         return None
-    return f"{key} expected {value} to {'' if value else 'not'} equal None"
+    return f"{key} expected {value!r} to {'' if expect_none else 'not '}equal None"
 
 
 def assert_state_none_fields(
     state: PhenotyperState,
     none_fields: tuple[str, ...],
-):
+) -> None:
     errors = []
     for key, value in asdict(state).items():
         if err := check_none(key, value, key in none_fields):
@@ -39,14 +36,14 @@ def assert_state_none_fields(
 
 
 class TestPhenotyperSettings:
-    def test_raises_on_even_kernal_size(self):
+    def test_raises_on_even_kernal_size(self) -> None:
         with pytest.raises(AssertionError):
             PhenotyperSettings(4, 1.0, 3, None, 2.0, 3.0)
 
 
 class TestPhenotyperState:
     @pytest.fixture
-    def state(self):
+    def state(self) -> PhenotyperState:
         return PhenotyperState(
             np.array([]),
             np.array([]),
@@ -56,7 +53,7 @@ class TestPhenotyperState:
             phenotype_filter_undo=tuple(),
             smooth_growth_data=np.ndarray([]),
             times_data=np.ndarray([]),
-            vector_meta_phenotypes=cast(Any, np.array([])),
+            vector_meta_phenotypes=np.array([]),
             vector_phenotypes=np.array([]),
         )
 
@@ -67,8 +64,8 @@ class TestPhenotyperState:
     def test_init_makes_reference_surface_positions_when_not_matching(
         self,
         raw_growth_data: np.ndarray,
-        expect: list[Offsets],
-    ):
+        expect: list[OffsetMask],
+    ) -> None:
         np.testing.assert_equal(
             PhenotyperState(
                 None,
@@ -78,12 +75,12 @@ class TestPhenotyperState:
             expect,
         )
 
-    def test_enumerate_plates(self):
+    def test_enumerate_plates(self) -> None:
         assert tuple(
             PhenotyperState(None, np.zeros((4, 10))).enumerate_plates,
         ) == (0, 1, 2, 3)
 
-    def test_plate_shapes(self):
+    def test_plate_shapes(self) -> None:
         assert tuple(
             PhenotyperState(
                 None,
@@ -101,7 +98,7 @@ class TestPhenotyperState:
         self,
         plate: int,
         shape: Optional[tuple[int, int]],
-    ):
+    ) -> None:
         assert PhenotyperState(
             None,
             np.array([
@@ -134,7 +131,7 @@ class TestPhenotyperState:
         raw_growth_data: np.ndarray,
         phenotypes: Optional[np.ndarray],
         expect: bool,
-    ):
+    ) -> None:
         assert PhenotyperState(
             phenotypes,
             raw_growth_data,
@@ -164,10 +161,10 @@ class TestPhenotyperState:
     ))
     def test_has_phenotype_filter_undo(
         self,
-        phenotype_filter_undo: Optional[tuple[deque[Any], ...]],
+        phenotype_filter_undo: Optional[tuple[deque[UndoAction], ...]],
         phenotypes: Optional[np.ndarray],
         expect: bool,
-    ):
+    ) -> None:
         assert PhenotyperState(
             phenotypes,
             np.arange(3),
@@ -184,7 +181,7 @@ class TestPhenotyperState:
         phenotypes: Optional[np.ndarray],
         plate: int,
         expect: bool,
-    ):
+    ) -> None:
         assert PhenotyperState(
             phenotypes,
             np.arange(3),
@@ -209,7 +206,7 @@ class TestPhenotyperState:
         phenotypes: Optional[np.ndarray],
         phenotype: Phenotypes,
         expect: bool,
-    ):
+    ) -> None:
         assert PhenotyperState(
             phenotypes,
             np.arange(3),
@@ -264,11 +261,11 @@ class TestPhenotyperState:
         vector_meta_phenotypes: Optional[np.ndarray],
         phenotype: Union[str, Phenotypes, CurvePhaseMetaPhenotypes],
         expect: bool,
-    ):
+    ) -> None:
         assert PhenotyperState(
             phenotypes,
             np.arange(3),
-            vector_meta_phenotypes=cast(Any, vector_meta_phenotypes),
+            vector_meta_phenotypes=vector_meta_phenotypes,
         ).has_phenotype(phenotype) is expect
 
     @pytest.mark.parametrize("phenotype,normalized_phenotypes,expect", (
@@ -289,7 +286,7 @@ class TestPhenotyperState:
         phenotype: Phenotypes,
         normalized_phenotypes: Optional[np.ndarray],
         expect: bool,
-    ):
+    ) -> None:
         assert PhenotyperState(
             None,
             np.arange(3),
@@ -313,7 +310,7 @@ class TestPhenotyperState:
         self,
         normalized_phenotypes: Optional[np.ndarray],
         expected: bool,
-    ):
+    ) -> None:
         assert PhenotyperState(
             None,
             np.arange(3),
@@ -332,7 +329,7 @@ class TestPhenotyperState:
         phenotypes: Optional[np.ndarray],
         phenotype_filter: Optional[np.ndarray],
         expect: bool,
-    ):
+    ) -> None:
         assert PhenotyperState(
             phenotypes,
             np.arange(3),
@@ -369,7 +366,7 @@ class TestPhenotyperState:
         phenotype_filter: Optional[np.ndarray],
         plate: int,
         expect: bool,
-    ):
+    ) -> None:
         assert PhenotyperState(
             None,
             np.arange(3),
@@ -403,7 +400,7 @@ class TestPhenotyperState:
         self,
         phenotype_filter: Optional[np.ndarray],
         expect: bool,
-    ):
+    ) -> None:
         assert PhenotyperState(
             None,
             np.arange(3),
@@ -449,7 +446,7 @@ class TestPhenotyperState:
         self,
         smooth_growth_data: Optional[np.ndarray],
         expect: bool,
-    ):
+    ) -> None:
         assert PhenotyperState(
             None,
             np.array([
@@ -460,7 +457,7 @@ class TestPhenotyperState:
             smooth_growth_data=smooth_growth_data,
         ).has_smooth_growth_data() is expect
 
-    def test_get_phenotype_raises_unknown_phenotype(self):
+    def test_get_phenotype_raises_unknown_phenotype(self) -> None:
         with pytest.raises(ValueError, match='has not been extracted'):
             PhenotyperState(None, np.arange(3)).get_phenotype(
                 PhenotyperSettings(1, 2, 3, PhenotypeDataType.Trusted, 4, 5),
@@ -614,18 +611,18 @@ class TestPhenotyperState:
         filtered: bool,
         norm_state: NormState,
         reference_values: Optional[tuple[float, ...]],
-        kwargs: dict[str, Any],
+        kwargs: dict[str, bool],
         expect: list[Optional[Union[FilterArray, np.ndarray]]],
-    ):
+    ) -> None:
         actual = PhenotyperState(
             phenotypes,
             np.arange(2),
-            vector_meta_phenotypes=cast(Any, vector_meta_phenotypes),
+            vector_meta_phenotypes=vector_meta_phenotypes,
             normalized_phenotypes=normalized_phenotypes,
             phenotype_filter=phenotype_filter,
         ).get_phenotype(
             settings,
-            cast(Any, phenotype),
+            phenotype,
             filtered,
             norm_state,
             reference_values,
@@ -656,7 +653,7 @@ class TestPhenotyperState:
                     )
         assert errors == []
 
-    def test_get_reference_median(self):
+    def test_get_reference_median(self) -> None:
         plate = np.random.standard_normal((10, 10))
         plate[1::2, 1::2] += 11
         assert PhenotyperState(
@@ -681,7 +678,7 @@ class TestPhenotyperState:
         keep_filter: bool,
         expect_filters_none: bool,
         state: PhenotyperState,
-    ):
+    ) -> None:
         state.wipe_extracted_phenotypes(keep_filter)
         assert_state_none_fields(
             state,
@@ -698,7 +695,7 @@ class TestPhenotyperState:
     def test_init_remove_filter_and_undo_actions_clears_filter_if_no_phenotypes(  # noqa: E501
         self,
         state: PhenotyperState,
-    ):
+    ) -> None:
         state.phenotypes = None
         state.init_remove_filter_and_undo_actions(
             PhenotyperSettings(1, 2, 3, PhenotypeDataType.Trusted, 4, 5),
@@ -715,14 +712,14 @@ class TestPhenotyperState:
     def test_init_remove_filter_and_undo_no_filter(
         self,
         state: PhenotyperState,
-    ):
+    ) -> None:
         state.phenotype_filter = None
         state.init_remove_filter_and_undo_actions(
             PhenotyperSettings(1, 2, 3, PhenotypeDataType.Trusted, 4, 5),
         )
         assert_state_none_fields(state, tuple())
 
-    def test_init_remove_filter_and_undo_no_undo(self, state: PhenotyperState):
+    def test_init_remove_filter_and_undo_no_undo(self, state: PhenotyperState) -> None:
         state.phenotype_filter_undo = None
         state.init_remove_filter_and_undo_actions(
             PhenotyperSettings(1, 2, 3, PhenotypeDataType.Trusted, 4, 5),

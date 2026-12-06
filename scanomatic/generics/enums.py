@@ -5,7 +5,7 @@ from typing import Generator
 
 class DefaultEnum(Enum):
     @classmethod
-    def get_default(cls):
+    def get_default(cls) -> "DefaultEnum":
         return list(cls.__members__.values())[0]
 
 

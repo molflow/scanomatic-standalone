@@ -1,26 +1,22 @@
 import errno
 import os
 import time
-from typing import Optional, cast
+from typing import Optional
 
 import scanomatic.image_analysis.analysis_image as analysis_image
 import scanomatic.io.first_pass_results as first_pass_results
 import scanomatic.io.image_data as image_data
-from scanomatic.io.logger import get_logger
 import scanomatic.io.rpc_client as rpc_client
 from scanomatic.data_processing.project import remove_state_from_path
 from scanomatic.io.app_config import Config as AppConfig
-from scanomatic.io.jsonizer import copy, dump, load_first
+from scanomatic.io.jsonizer import copy, dump, load_first_model
+from scanomatic.io.logger import get_logger
 from scanomatic.io.paths import Paths
 from scanomatic.models.analysis_model import AnalysisModel, AnalysisModelFields
 from scanomatic.models.compile_project_model import CompileImageAnalysisModel
 from scanomatic.models.factories.analysis_factories import AnalysisModelFactory
 from scanomatic.models.factories.features_factory import FeaturesFactory
 from scanomatic.models.factories.scanning_factory import ScanningModelFactory
-from scanomatic.models.fixture_models import (
-    FixturePlateModel,
-    GrayScaleAreaModel
-)
 from scanomatic.models.rpc_job_models import JOB_TYPE, RPCjobModel
 from scanomatic.models.scanning_model import ScanningModel
 from scanomatic.models.validators.validate import get_invalid, validate
@@ -65,7 +61,7 @@ class AnalysisEffector(proc_effector.ProcessEffector):
 
     TYPE = JOB_TYPE.Analysis
 
-    def __init__(self, job: RPCjobModel):
+    def __init__(self, job: RPCjobModel) -> None:
         super(AnalysisEffector, self).__init__(
             job,
             logger_name="Analysis Effector",
@@ -82,7 +78,7 @@ class AnalysisEffector(proc_effector.ProcessEffector):
         if job.id is None:
             raise ValueError("Attempted to start job without id")
         self._job_label = get_label_from_analysis_model(
-            job.content_model,
+            self._analysis_job,
             job.id,
         )
 
@@ -149,7 +145,7 @@ class AnalysisEffector(proc_effector.ProcessEffector):
             self._finalize_analysis()
             raise StopIteration
 
-    def _finalize_analysis(self):
+    def _finalize_analysis(self) -> None:
         if (self._start_time is None):
             self._logger.warning("ANALYSIS, Analysis was never started")
         else:
@@ -193,7 +189,7 @@ class AnalysisEffector(proc_effector.ProcessEffector):
 
         self._running = False
 
-    def _analyze_image(self):
+    def _analyze_image(self) -> bool:
 
         scan_start_time = time.time()
         image_model = self._first_pass_results.get_next_image_model()
@@ -231,9 +227,9 @@ class AnalysisEffector(proc_effector.ProcessEffector):
                 ),
             )
 
-            image_model.fixture.grayscale = cast(GrayScaleAreaModel, copy(
+            image_model.fixture.grayscale = copy(
                 self._reference_compilation_image_model.fixture.grayscale,
-            ))
+            )
 
         # Overwrite plate positions if requested
         if self._analysis_job.one_time_positioning:
@@ -254,7 +250,7 @@ class AnalysisEffector(proc_effector.ProcessEffector):
                 self._reference_compilation_image_model.fixture.orientation_marks_y  # noqa: E501
             ]
             image_model.fixture.plates = [
-                cast(FixturePlateModel, copy(m)) for m in
+                copy(m) for m in
                 self._reference_compilation_image_model.fixture.plates
             ]
 
@@ -298,7 +294,7 @@ class AnalysisEffector(proc_effector.ProcessEffector):
         )
         return True
 
-    def _setup_first_iteration(self):
+    def _setup_first_iteration(self) -> bool:
         self._start_time = time.time()
         self._first_pass_results = first_pass_results.CompilationResults(
             self._analysis_job.compilation,
@@ -359,7 +355,7 @@ class AnalysisEffector(proc_effector.ProcessEffector):
         )
         return True
 
-    def _filter_pinning_on_included_plates(self):
+    def _filter_pinning_on_included_plates(self) -> None:
         assert self._original_model is not None
         included_indices = (
             tuple()
@@ -381,7 +377,7 @@ class AnalysisEffector(proc_effector.ProcessEffector):
             self._analysis_job.pinning_matrices
         )
 
-    def _remove_files_from_previous_analysis(self):
+    def _remove_files_from_previous_analysis(self) -> None:
 
         n = 0
         for p in image_data.ImageData.iter_image_paths(
@@ -427,7 +423,7 @@ class AnalysisEffector(proc_effector.ProcessEffector):
 
         remove_state_from_path(self._analysis_job.output_directory)
 
-    def setup(self, *_):
+    def setup(self, job: str | None = None, *_: object) -> None:
         if self._running:
             self.add_message("Cannot change settings while running")
             return
@@ -466,10 +462,11 @@ class AnalysisEffector(proc_effector.ProcessEffector):
         )
         self._logger = get_logger(logger_name, logging_target)
 
-        self._scanning_instructions = load_first(
+        self._scanning_instructions = load_first_model(
             Paths().get_scan_instructions_path_from_compile_instructions_path(  # noqa: E501
                 self._analysis_job.compile_instructions,
             ),
+            ScanningModel,
         )
 
         if not self._scanning_instructions:
@@ -498,7 +495,7 @@ class AnalysisEffector(proc_effector.ProcessEffector):
             )
             self._stopping = True
 
-    def ensure_default_values_if_missing(self):
+    def ensure_default_values_if_missing(self) -> None:
         if not self._analysis_job.image_data_output_measure:
             AnalysisModelFactory.set_default(
                 self._analysis_job,

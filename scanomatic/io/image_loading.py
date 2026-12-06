@@ -6,7 +6,7 @@ from typing import Optional
 import numpy as np
 
 from scanomatic.image_analysis.image_basics import load_image_to_numpy
-from scanomatic.io.jsonizer import load
+from scanomatic.io.jsonizer import load_models
 from scanomatic.io.logger import get_logger
 from scanomatic.io.paths import Paths
 from scanomatic.io.pickler import safe_load
@@ -15,7 +15,7 @@ from scanomatic.models.compile_project_model import CompileImageAnalysisModel
 _logger = get_logger("Image loader")
 
 
-def _get_project_compilation(analysis_directory, file_name=None):
+def _get_project_compilation(analysis_directory: str, file_name: str | None = None) -> str:
 
     experiment_directory = os.sep.join(analysis_directory.split(os.sep)[:-1])
     if file_name:
@@ -53,9 +53,11 @@ def _get_project_compilation(analysis_directory, file_name=None):
     return project_compilation
 
 
-def _bound(bounds, a, b):
+def _bound(
+    bounds: Sequence[int], a: Sequence[int], b: Sequence[int]
+) -> tuple[tuple[int, int], tuple[int, int]]:
 
-    def bounds_check(bound, val):
+    def bounds_check(bound: int, val: int) -> int:
         if 0 <= val < bound:
             return val
         elif val < 0:
@@ -75,16 +77,18 @@ def _bound(bounds, a, b):
     )
 
 
-def slice_im(plate_im, colony_position, colony_size):
-    lbound = colony_position - np.floor(colony_size / 2)
-    ubound = colony_position + np.ceil(colony_size / 2)
+def slice_im(
+    plate_im: np.ndarray, colony_position: np.ndarray, colony_size: np.ndarray
+) -> np.ndarray:
+    lbound = (colony_position - np.floor(colony_size / 2)).astype(int)
+    ubound = (colony_position + np.ceil(colony_size / 2)).astype(int)
     if (ubound - lbound != colony_size).any():
         ubound += colony_size - (ubound - lbound)
 
     return plate_im[lbound[0]: ubound[0], lbound[1]: ubound[1]]
 
 
-def _load_grid_info(analysis_directory, plate):
+def _load_grid_info(analysis_directory: str, plate: int) -> tuple[np.ndarray, np.ndarray]:
     # grids number +1
     grid = np.load(
         safe_load(os.path.join(
@@ -104,27 +108,31 @@ def _load_grid_info(analysis_directory, plate):
 
 
 def load_colony_image(
-    position,
-    compilation_result=None,
-    analysis_directory=None,
-    time_index=None,
-    compilation_file_name=None,
-    experiment_directory=None,
-    grid=None,
-    grid_size=None,
-):
-    if not compilation_result:
+    position: Sequence[int],
+    compilation_result: CompileImageAnalysisModel | None = None,
+    analysis_directory: str | None = None,
+    time_index: int | None = None,
+    compilation_file_name: str | None = None,
+    experiment_directory: str | None = None,
+    grid: np.ndarray | None = None,
+    grid_size: np.ndarray | None = None,
+) -> np.ndarray:
+    if compilation_result is None:
+        if analysis_directory is None or time_index is None:
+            raise ValueError("An analysis directory and time index are required to load a frame")
         compilation_file = _get_project_compilation(
             analysis_directory,
             file_name=compilation_file_name,
         )
-        compilation_result = load(compilation_file)[time_index]
+        compilation_result = load_models(compilation_file, CompileImageAnalysisModel)[time_index]
         if not experiment_directory:
             experiment_directory = os.path.dirname(compilation_file)
 
     try:
         im = load_image_to_numpy(compilation_result.image.path, dtype=np.uint8)
     except IOError:
+        if experiment_directory is None:
+            raise
         im = load_image_to_numpy(
             os.path.join(
                 experiment_directory,
@@ -134,6 +142,8 @@ def load_colony_image(
         )
 
     if grid is None or grid_size is None:
+        if analysis_directory is None:
+            raise ValueError("An analysis directory is required to load the grid")
         grid, grid_size = _load_grid_info(analysis_directory, position[0])
 
     plate_model = compilation_result.fixture.plates[position[0]]
@@ -160,7 +170,7 @@ def load_colony_images_for_animation(
     position: Sequence[int],
     project_compilation: Optional[str] = None,
     positioning: str = "one-time",
-) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+) -> tuple[np.ndarray, np.ndarray, None]:
     """
 
     :param analysis_directory: path to analysis directory
@@ -172,8 +182,7 @@ def load_colony_images_for_animation(
     which uses the gridding image positioning all through.Use "detected" for
     the position actually detected.
     :return: First array is a 1D time-vector, second array is a 3D image
-    sequence vector where the last dimension is time, the third array is the
-    2D plate slice of the last image.
+    sequence vector where the last dimension is time, the final entry is reserved and is currently None.
     """
 
     assert (
@@ -189,9 +198,7 @@ def load_colony_images_for_animation(
 
     grid, grid_size = _load_grid_info(analysis_directory, position[0])
 
-    compilation_results: list[CompileImageAnalysisModel] = load(
-        project_compilation,
-    )
+    compilation_results = load_models(project_compilation, CompileImageAnalysisModel)
     compilation_results = sorted(
         compilation_results,
         key=lambda e: e.image.index,

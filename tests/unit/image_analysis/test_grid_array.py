@@ -1,18 +1,21 @@
-from collections import namedtuple
 from itertools import product
-from typing import Optional
+from typing import NamedTuple, Optional
 
 import numpy as np
 import pytest
 from numpy import ndarray
 
 from scanomatic.image_analysis import grid_array as grid_array_module
+from scanomatic.image_analysis.grid_array import GridArray
 from scanomatic.models.factories.analysis_factories import AnalysisModelFactory
 
-MockedGridCell = namedtuple('MockedGridCell', ['xy1', 'xy2'])
+
+class MockedGridCell(NamedTuple):
+    xy1: tuple[int, ...] | np.ndarray | None
+    xy2: tuple[int, ...] | np.ndarray | None
 
 
-def _get_grid_array_instance(im):
+def _get_grid_array_instance(im: np.ndarray) -> GridArray:
     image_identifier = [42, 1337]
     pinning = (8, 12)
     analysis_model = AnalysisModelFactory.create()
@@ -28,12 +31,12 @@ def _get_grid_array_instance(im):
 
 
 @pytest.fixture(scope='session')
-def grid_array(easy_plate) -> grid_array_module.GridArray:
+def grid_array(easy_plate: np.ndarray) -> grid_array_module.GridArray:
     return _get_grid_array_instance(easy_plate)
 
 
 @pytest.fixture(scope='session')
-def bad_grid_array(hard_plate) -> grid_array_module.GridArray:
+def bad_grid_array(hard_plate: np.ndarray) -> grid_array_module.GridArray:
     return _get_grid_array_instance(hard_plate)
 
 
@@ -41,7 +44,7 @@ def bad_grid_array(hard_plate) -> grid_array_module.GridArray:
     (None, type(None)),
     (MockedGridCell(xy1=None, xy2=None), type(None)),
 ))
-def test_get_im_slicei_no_im(grid_cell, expected_type):
+def test_get_im_slicei_no_im(grid_cell: None | MockedGridCell, expected_type: type) -> None:
     im = None
     im_slice = grid_array_module._get_image_slice(im, grid_cell)
     assert isinstance(im_slice, expected_type)
@@ -63,24 +66,25 @@ def test_get_im_slicei_no_im(grid_cell, expected_type):
     ),
 ))
 def test_get_im_slice(
-    easy_plate: grid_array_module.GridArray,
-    grid_cell,
-    expected_type,
+    easy_plate: np.ndarray,
+    grid_cell: None | MockedGridCell,
+    expected_type: type,
     expected_shape: Optional[tuple[int, int]],
-):
+) -> None:
     im_slice = grid_array_module._get_image_slice(easy_plate, grid_cell)
     assert isinstance(im_slice, expected_type)
     if expected_shape is not None:
+        assert im_slice is not None
         assert im_slice.shape == expected_shape
 
 
 class TestGridDetection():
-    def test_grid_shape_is_correct(self, grid_array):
+    def test_grid_shape_is_correct(self, grid_array: GridArray) -> None:
         pinning = (8, 12)
         assert grid_array.grid_shape == pinning[:: -1]
 
-    def test_grid_centres_inside_xy1_xy2(self, grid_array):
-        def fail_text():
+    def test_grid_centres_inside_xy1_xy2(self, grid_array: GridArray) -> None:
+        def fail_text() -> str:
             return "Centre out of bounds for cell ({}, {})".format(row, col)
 
         rows, cols = grid_array.grid_shape
@@ -91,8 +95,8 @@ class TestGridDetection():
             assert grid_cell.xy2[0] > grid_array.grid[0][row][col], fail_text()
             assert grid_cell.xy2[1] > grid_array.grid[1][row][col], fail_text()
 
-    def test_gridarray_and_gridcell_positions_same(self, grid_array):
-        def fail_text():
+    def test_gridarray_and_gridcell_positions_same(self, grid_array: GridArray) -> None:
+        def fail_text() -> str:
             return "Positions not same for cell ({}, {})".format(row, col)
 
         rows, cols = grid_array.grid_shape
@@ -100,8 +104,8 @@ class TestGridDetection():
             grid_cell = grid_array[(row, col)]
             assert grid_cell.position == (row, col), fail_text()
 
-    def test_gridcells_inherit_gridarray_identifier(self, grid_array):
-        def fail_text():
+    def test_gridcells_inherit_gridarray_identifier(self, grid_array: GridArray) -> None:
+        def fail_text() -> str:
             return "Identifier not same for cell ({}, {})".format(row, col)
 
         image_identifier = [grid_array.image_index, grid_array.index]
@@ -112,7 +116,7 @@ class TestGridDetection():
             grid_cell = grid_array[(row, col)]
             assert grid_cell._identifier[0] == image_identifier, fail_text()
 
-    def test_grid_cells_inherits_poly_coeffs(self):
+    def test_grid_cells_inherits_poly_coeffs(self) -> None:
         coeffs = [1, 1, 2, 3, 5]
         analysis_model = AnalysisModelFactory.create(
             cell_count_calibration=coeffs,
@@ -125,15 +129,11 @@ class TestGridDetection():
         )
         grid_array_instance._init_grid_cells()
 
-        assert all(
-            a == b for a, b in
-            zip(
-                grid_array_instance[(0, 0)]._polynomial_coeffs,
-                coeffs,
-            )
-        )
+        stored = grid_array_instance[(0, 0)]._polynomial_coeffs
+        assert stored is not None
+        np.testing.assert_array_equal(stored, coeffs)
 
-    def test_hard_plate_has_no_grid(self, bad_grid_array):
+    def test_hard_plate_has_no_grid(self, bad_grid_array: GridArray) -> None:
         """This tests a side effect of if gridding fails.
 
         Because the way the fixture works here there's no direct way.

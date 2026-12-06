@@ -1,11 +1,30 @@
+from collections.abc import Mapping, MutableMapping, Sequence
+from typing import Generic, TypeVar
+
 import numpy as np
 
 from . import mock_numpy_interface
 
+PlateKey = TypeVar('PlateKey')
+CompartmentKey = TypeVar('CompartmentKey')
+MeasureKey = TypeVar('MeasureKey')
 
-class Data_Bridge(mock_numpy_interface.NumpyArrayInterface):
+FeatureCell = Mapping[CompartmentKey, MutableMapping[MeasureKey, float]]
+FeaturePlates = Mapping[
+    PlateKey, Sequence[Sequence[FeatureCell[CompartmentKey, MeasureKey]]]
+]
 
-    def __init__(self, source, **kwargs):
+
+class Data_Bridge(
+    mock_numpy_interface.NumpyArrayInterface,
+    Generic[PlateKey, CompartmentKey, MeasureKey],
+):
+
+    def __init__(
+        self,
+        source: np.ndarray | FeaturePlates[PlateKey, CompartmentKey, MeasureKey],
+        **kwargs: object,
+    ) -> None:
         """The data structure is expected to be convertable into
         a four dimensional array where dimensions are as follows:
 
@@ -21,83 +40,56 @@ class Data_Bridge(mock_numpy_interface.NumpyArrayInterface):
 
         self._time_index = None
         self._source = source
-        super(Data_Bridge, self).__init__(None)
+        super().__init__(self._create_array_representation(**kwargs))
 
-        # This method is assigned dynamically based on
-        # type of data imported
-        self.update_source = None
-
-        self._create_array_representation(**kwargs)
-
-    def _create_array_representation(self, **kwargs):
+    def _create_array_representation(self, **kwargs: object) -> np.ndarray:
 
         if isinstance(self._source, np.ndarray):
-            self._data = self._source.copy()
-            self.update_source = self._update_to_array
+            return self._source.copy()
 
-        elif isinstance(self._source, dict):
-            plates: list[
-                list[list[list[float]]]
-            ] = [[]] * len(self._source)  # Creates plates and 1D pos
-            for p in list(self._source.values()):
-
-                for d1 in p:
-                    plates[-1].append([])  # Vector for 2D pos
-
-                    for cell in d1:
-                        plates[-1][-1].append([])
-
-                        for compartment in list(cell.values()):
-
-                            for value in list(compartment.values()):
-                                plates[-1][-1][-1].append(value)
-
-            self._data = np.array(plates)
-            self.update_source = self._update_to_feature_dict
+        elif isinstance(self._source, Mapping):
+            plates = [
+                [
+                    [
+                        [value for compartment in cell.values() for value in compartment.values()]
+                        for cell in row
+                    ]
+                    for row in plate
+                ]
+                for plate in self._source.values()
+            ]
+            return np.array(plates)
 
         else:
 
             raise Exception(
                 "Unknown data format {0}".format(type(self._source)))
 
-    def _update_to_feature_dict(self):
-        """Updates the source inplace"""
+    def update_source(self) -> None:
+        """Write the current array values back into the original containers."""
+        if isinstance(self._source, np.ndarray):
+            for index, plate in enumerate(self._source):
+                plate[...] = self._data[index]
+            return
 
-        id_plate = 0
-        for p in self._source:
+        for plate_index, plate in enumerate(self._source.values()):
+            for row_index, row in enumerate(plate):
+                for column_index, cell in enumerate(row):
+                    values = iter(self._data[plate_index, row_index, column_index])
+                    for measures in cell.values():
+                        for measure in measures:
+                            measures[measure] = next(values)
 
-            for id_d1, d1 in enumerate(p):
-
-                for id_d2, cell in enumerate(d1):
-                    id_measure = 0
-                    for compartment in list(cell.values()):
-
-                        for key in compartment:
-                            compartment[key] = self._data[
-                                id_plate,
-                                id_d1,
-                                id_d2,
-                                id_measure
-                            ]
-
-                            id_measure += 1
-            id_plate += 1
-
-    def _update_to_array(self):
-        """Updates the source inplace"""
-        for i, p in enumerate(self._source):
-            p[...] = self._data[i]
-
-    def get_source(self):
+    def get_source(self) -> np.ndarray | FeaturePlates[PlateKey, CompartmentKey, MeasureKey]:
         """Returns a reference to the source"""
 
         return self._source
 
-    def get_as_array(self):
+    def get_as_array(self) -> np.ndarray:
         """Returns the data as a normalisations compatible array"""
         return self._data
 
-    def set_array_representation(self, array):
+    def set_array_representation(self, array: np.ndarray) -> None:
         """Method for overwriting the array representation of the data"""
         if array.shape == self._data.shape:
             self._data = array

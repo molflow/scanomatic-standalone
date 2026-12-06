@@ -1,13 +1,13 @@
 import os
 import time
-from typing import Optional, cast
+from typing import Optional
 
 import scanomatic.data_processing.phenotyper as phenotyper
 import scanomatic.io.image_data as image_data
 import scanomatic.io.paths as paths
 import scanomatic.models.factories.features_factory as feature_factory
 from scanomatic.io.app_config import Config as AppConfig
-from scanomatic.io.jsonizer import dump, loads
+from scanomatic.io.jsonizer import dump, loads_model
 from scanomatic.models.features_model import FeaturesModel
 from scanomatic.models.rpc_job_models import JOB_TYPE, RPCjobModel
 from scanomatic.models.validators.validate import validate
@@ -30,10 +30,12 @@ Scan-o-Matic"""
 class PhenotypeExtractionEffector(proc_effector.ProcessEffector):
     TYPE = JOB_TYPE.Features
 
-    def __init__(self, job):
+    def __init__(self, job: RPCjobModel) -> None:
 
         self._paths = paths.Paths()
-        self._feature_job: FeaturesModel = job.content_model
+        if not isinstance(job.content_model, FeaturesModel):
+            raise TypeError("Feature extraction jobs require a features model")
+        self._feature_job = job.content_model
         logging_target = os.path.join(
             self._feature_job.analysis_directory,
             paths.Paths().phenotypes_extraction_log,
@@ -48,20 +50,21 @@ class PhenotypeExtractionEffector(proc_effector.ProcessEffector):
         self._progress: Optional[float] = 0.
         self._times = None
         self._data = None
-        self._analysis_base_path = None
         self._phenotyper: Optional[phenotyper.Phenotyper] = None
 
     @property
     def progress(self) -> float:
         return 1. if self._progress is None else self._progress
 
-    def setup(self, job):
+    def setup(self, job: str) -> bool | None:
         if self._started:
             self._logger.warning("Can't setup when started")
             return False
 
-        model: RPCjobModel = loads(job)
-        self._feature_job = cast(FeaturesModel, model.content_model)
+        content = loads_model(job, RPCjobModel).content_model
+        if not isinstance(content, FeaturesModel):
+            return False
+        self._feature_job = content
         self._job.content_model = self._feature_job
 
         if validate(self._feature_job):
@@ -114,8 +117,6 @@ class PhenotypeExtractionEffector(proc_effector.ProcessEffector):
             self._times = times
             self._data = data
 
-        self._analysis_base_path = self._feature_job.analysis_directory
-
         self._allow_start = True
 
     def __next__(self) -> bool:
@@ -144,11 +145,11 @@ class PhenotypeExtractionEffector(proc_effector.ProcessEffector):
             if not self._stopping:
                 if (self._phenotyper is not None):
                     self._phenotyper.save_state(
-                        self._analysis_base_path,
+                        self._feature_job.analysis_directory,
                         ask_if_overwrite=False,
                     )
                     self._phenotyper.save_phenotypes(
-                        dir_path=self._analysis_base_path,
+                        dir_path=self._feature_job.analysis_directory,
                         ask_if_overwrite=False,
                     )
 
@@ -162,7 +163,7 @@ class PhenotypeExtractionEffector(proc_effector.ProcessEffector):
 
         return True
 
-    def _setup_extraction_iterator(self):
+    def _setup_extraction_iterator(self) -> None:
         self._start_time = time.time()
         if (
             self._feature_job.extraction_data
@@ -172,6 +173,8 @@ class PhenotypeExtractionEffector(proc_effector.ProcessEffector):
                 self._feature_job.analysis_directory,
             )
         else:
+            if self._data is None or self._times is None:
+                raise ValueError("Growth data and scan times must be loaded before feature extraction")
             self._phenotyper = phenotyper.Phenotyper(
                 raw_growth_data=self._data,
                 times_data=self._times,

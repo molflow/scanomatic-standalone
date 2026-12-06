@@ -1,21 +1,28 @@
 from collections.abc import Sequence
+from typing import TypedDict
 
 from scanomatic.generics.model import Model
 
 
 class VersionChangesModel(Model):
-    def __init__(self, **kwargs):
+    def __init__(self, **kwargs: object) -> None:
         self.first_pass_change_1: float = 0.997
         self.oldest_allow_fixture: float = 0.9991
         super().__init__()
 
 
+PlateMetadata = TypedDict(
+    "PlateMetadata",
+    {"Version": float, "Pinning Matrices": Sequence[Sequence[int] | None]},
+)
+
+
 def get_active_plates(
-    meta_data: dict,
+    meta_data: PlateMetadata,
     suppress_analysis: bool,
-    graph_watch: Sequence,
+    graph_watch: Sequence[int],
     versions: VersionChangesModel,
-):
+) -> tuple[int, list[str]]:
     """Makes list of only relevant plates according to how
     analysis was started"""
 

@@ -1,10 +1,11 @@
 import os
 import socket
 import sys
+from collections.abc import Callable
 from functools import wraps
 from logging import Logger
 from time import sleep
-from typing import Optional, Union
+from typing import Concatenate, Literal, Optional, ParamSpec, TypeVar, Union
 
 import scanomatic.generics.decorators as decorators
 import scanomatic.models.rpc_job_models as rpc_job_models
@@ -14,26 +15,31 @@ from scanomatic.io.app_config import Config
 from scanomatic.io.logger import get_logger
 from scanomatic.io.rpc_client import sanitize_communication
 from scanomatic.models.factories.analysis_factories import AnalysisModelFactory
-from scanomatic.models.factories.compile_project_factory import (
-    CompileProjectFactory
-)
+from scanomatic.models.factories.compile_project_factory import CompileProjectFactory
 from scanomatic.models.factories.features_factory import FeaturesFactory
 from scanomatic.models.factories.scanning_factory import (
     ScannerFactory,
-    ScanningModelFactory
+    ScanningModelFactory,
 )
 from scanomatic.models.validators.validate import get_invalid_names, validate
 from scanomatic.server.server import Server
 from scanomatic.server.stoppable_rpc_server import Stoppable_RPC_Server
 
+P = ParamSpec("P")
+R = TypeVar("R")
+
 _SOM_SERVER: Optional[Server] = None
 _RPC_SERVER: Optional[Stoppable_RPC_Server] = None
 
 
-def _verify_admin(f):
+def _verify_admin(
+    f: Callable[Concatenate["InterfaceBuilder", str, P], R],
+) -> Callable[Concatenate["InterfaceBuilder", str, P], R | Literal[False]]:
 
     @wraps(f)
-    def _verify_global_admin(interface_builder, user_id, *args, **kwargs):
+    def _verify_global_admin(
+        interface_builder: "InterfaceBuilder", user_id: str, *args: P.args, **kwargs: P.kwargs
+    ) -> R | Literal[False]:
 
         global _SOM_SERVER
         global _RPC_SERVER
@@ -58,8 +64,8 @@ def _verify_admin(f):
 def _report_invalid(
     logger: Logger,
     model: Model,
-    title,
-):
+    title: str,
+) -> None:
     for param in get_invalid_names(model):
         logger.warning(
             f"{title} got invalid parameter {param} value '{model[param]}'",
@@ -68,14 +74,14 @@ def _report_invalid(
 
 class InterfaceBuilder(SingeltonOneInit):
 
-    def __one_init__(self):
+    def __one_init__(self) -> None:
 
         self.logger = get_logger("Server Manager")
         self._start_som_server()
         self._start_rpc_server()
 
     @staticmethod
-    def _start_som_server():
+    def _start_som_server() -> None:
 
         global _SOM_SERVER
         if _SOM_SERVER is None:
@@ -87,7 +93,7 @@ class InterfaceBuilder(SingeltonOneInit):
                 "Attempt to launch second instance of server",
             )
 
-    def _start_rpc_server(self):
+    def _start_rpc_server(self) -> bool | None:
 
         global _RPC_SERVER
         app_config = Config()
@@ -99,6 +105,9 @@ class InterfaceBuilder(SingeltonOneInit):
                 "Attempt to launch second instance of server",
             )
             return False
+
+        if host is None or port is None:
+            raise ValueError("RPC server host and port must be configured")
 
         try:
             _RPC_SERVER = Stoppable_RPC_Server(
@@ -128,7 +137,7 @@ class InterfaceBuilder(SingeltonOneInit):
         _RPC_SERVER.serve_forever()
 
     @decorators.threaded
-    def _remove_rpc_server(self):
+    def _remove_rpc_server(self) -> None:
 
         global _RPC_SERVER
         global _SOM_SERVER
@@ -146,7 +155,7 @@ class InterfaceBuilder(SingeltonOneInit):
 
         logger_instance.info("Server no longer accepting requests")
 
-    def _remove_som_server(self, wait_for_jobs_to_stop):
+    def _remove_som_server(self, wait_for_jobs_to_stop: bool) -> bool:
         global _SOM_SERVER
         if _SOM_SERVER is None:
             self.logger.error("Server not fully initialized")
@@ -159,7 +168,7 @@ class InterfaceBuilder(SingeltonOneInit):
         return successful_stop
 
     @_verify_admin
-    def _server_shutdown(self, user_id, wait_for_jobs_to_stop=False):
+    def _server_shutdown(self, user_id: str, wait_for_jobs_to_stop: bool = False) -> bool:
         self._remove_rpc_server()
         val = self._remove_som_server(
             wait_for_jobs_to_stop=wait_for_jobs_to_stop,
@@ -173,13 +182,13 @@ class InterfaceBuilder(SingeltonOneInit):
         return sanitize_communication(val)
 
     @_verify_admin
-    def _server_restart(self, user_id, wait_for_jobs_to_stop=False):
+    def _server_restart(self, user_id: str, wait_for_jobs_to_stop: bool = False) -> bool:
         self._remove_rpc_server()
         self._restart_server_thread(wait_for_jobs_to_stop)
         return True
 
     @decorators.threaded
-    def _restart_server_thread(self, wait_for_jobs_to_stop):
+    def _restart_server_thread(self, wait_for_jobs_to_stop: bool) -> None:
         global _SOM_SERVER
         if _SOM_SERVER is None:
             self.logger.error("Server not fully initialized")
@@ -195,7 +204,7 @@ class InterfaceBuilder(SingeltonOneInit):
         self._start_som_server()
         self._start_rpc_server()
 
-    def _server_get_status(self, user_id=None):
+    def _server_get_status(self, user_id: str | None = None) -> dict[str, object]:
         """Gives a dictionary of the servers status
 
         Kwargs:
@@ -214,7 +223,7 @@ class InterfaceBuilder(SingeltonOneInit):
 
         return sanitize_communication(_SOM_SERVER.get_server_status())
 
-    def _server_get_scanner_status(self, user_id=None):
+    def _server_get_scanner_status(self, user_id: str | None = None) -> list[dict[str, object]]:
         if _SOM_SERVER is None:
             self.logger.error("Server not fully initialized")
             return []
@@ -233,13 +242,15 @@ class InterfaceBuilder(SingeltonOneInit):
         ))
 
     @_verify_admin
-    def _server_get_power_manager_info(self, user_id=None):
+    def _server_get_power_manager_info(self, user_id: str | None = None) -> dict[str, object]:
         global _SOM_SERVER
         if _SOM_SERVER is None:
             self.logger.error("Server not fully initialized")
             return {}
 
         pm = _SOM_SERVER.scanner_manager.power_manager
+        if pm is None:
+            return {}
         keys = list(pm.keys())
         if (n_keys := len(keys)) != 1:
             self.logger.error(f"Found {n_keys} power managers, should be 1")
@@ -260,14 +271,14 @@ class InterfaceBuilder(SingeltonOneInit):
 
         return sanitize_communication(data)
 
-    def _server_get_queue_status(self, user_id=None):
+    def _server_get_queue_status(self, user_id: str | None = None) -> list[dict[str, object]]:
         global _SOM_SERVER
         if _SOM_SERVER is None:
             self.logger.error("Server not fully initialized")
             return []
         return sanitize_communication(_SOM_SERVER.queue.status)
 
-    def _server_get_job_status(self, user_id=None):
+    def _server_get_job_status(self, user_id: str | None = None) -> list[dict[str, object]]:
         """Gives a list or statuses.
 
         First entry is always the status of the server followed by
@@ -300,10 +311,10 @@ class InterfaceBuilder(SingeltonOneInit):
     @_verify_admin
     def _server_communicate(
         self,
-        user_id,
+        user_id: str,
         job_id: str,
-        communication,
-        communication_content={},
+        communication: str,
+        communication_content: dict[str, object] | None = None,
     ) -> bool:
         """Used to communicate with active jobs.
 
@@ -341,7 +352,7 @@ class InterfaceBuilder(SingeltonOneInit):
             self.logger.error("Server not fully initialized")
             return False
 
-        job: rpc_job_models.RPCjobModel = _SOM_SERVER.get_job(job_id)
+        job = _SOM_SERVER.get_job(job_id)
 
         if job is not None:
             if job.status is rpc_job_models.JOB_STATUS.Queued:
@@ -352,9 +363,12 @@ class InterfaceBuilder(SingeltonOneInit):
                 )
             else:
                 try:
-                    ret = _SOM_SERVER.jobs[job].pipe.send(
+                    process = _SOM_SERVER.jobs[job]
+                    if process is None:
+                        return False
+                    ret = process.pipe.send(
                         communication,
-                        **communication_content,
+                        **(communication_content or {}),
                     )
                     self.logger.info("The job {0} got message {1}".format(
                         job.id,
@@ -378,12 +392,12 @@ class InterfaceBuilder(SingeltonOneInit):
     @_verify_admin
     def _server_reestablish_process(
         self,
-        user_id,
-        job_id,
-        label,
-        job_type,
-        process_pid,
-    ):
+        user_id: str,
+        job_id: str,
+        label: str,
+        job_type: str,
+        process_pid: int,
+    ) -> Literal[False]:
         """Interface for orphaned daemons to re-gain contact with server.
 
         Parameters
@@ -436,7 +450,9 @@ class InterfaceBuilder(SingeltonOneInit):
         #     return False
 
     @_verify_admin
-    def _server_create_scanning_job(self, user_id, scanning_model):
+    def _server_create_scanning_job(
+        self, user_id: str, scanning_model: dict[str, object]
+    ) -> str | bool:
 
         """Attempts to start a scanning job.
 
@@ -463,12 +479,12 @@ class InterfaceBuilder(SingeltonOneInit):
         _SOM_SERVER.logger.info(
             f"Attempting to create scanning job with {scanning_model}"
         )
-        scanning_model = ScanningModelFactory.create(**scanning_model)
+        model = ScanningModelFactory.create(**scanning_model)
 
         try:
             path_valid = not os.path.isdir(os.path.join(
-                scanning_model.directory_containing_project,
-                scanning_model.project_name
+                model.directory_containing_project,
+                model.project_name
             ))
             _SOM_SERVER.logger.info(
                 "Tested path requested and it is {0}valid".format(
@@ -481,54 +497,54 @@ class InterfaceBuilder(SingeltonOneInit):
                 "Bad data in attempting to check path for scanning job creation",  # noqa: E501
             )
 
-        if (not path_valid or not validate(scanning_model)):
+        if (not path_valid or not validate(model)):
             if not path_valid:
                 _SOM_SERVER.logger.error(
                     "Project name duplicate in containing directory",
                 )
 
-            if not validate(scanning_model):
+            if not validate(model):
                 _report_invalid(
                     _SOM_SERVER.logger,
-                    scanning_model,
+                    model,
                     "Request scanning job",
                 )
             return False
 
         return sanitize_communication(
-            _SOM_SERVER.enqueue(scanning_model, rpc_job_models.JOB_TYPE.Scan),
+            _SOM_SERVER.enqueue(model, rpc_job_models.JOB_TYPE.Scan),
         )
 
     @_verify_admin
     def _server_create_compile_project_job(
         self,
-        user_id,
-        compile_project_model,
-    ):
+        user_id: str,
+        compile_project_model: dict[str, object],
+    ) -> str | bool:
         global _SOM_SERVER
         if _SOM_SERVER is None:
             self.logger.error("Server not fully initialized")
             return False
-        compile_project_model = CompileProjectFactory.create(
+        model = CompileProjectFactory.create(
             **compile_project_model,
         )
-        if not validate(compile_project_model):
+        if not validate(model):
             _report_invalid(
                 _SOM_SERVER.logger,
-                compile_project_model,
+                model,
                 "Request compile project",
             )
             return False
 
         return sanitize_communication(
             _SOM_SERVER.enqueue(
-                compile_project_model,
+                model,
                 rpc_job_models.JOB_TYPE.Compile,
             ),
         )
 
     @_verify_admin
-    def _server_remove_from_queue(self, user_id, job_id) -> bool:
+    def _server_remove_from_queue(self, user_id: str, job_id: str) -> bool:
         """Removes job from queue
 
         Parameters
@@ -561,12 +577,15 @@ class InterfaceBuilder(SingeltonOneInit):
         if _SOM_SERVER is None:
             self.logger.error("Server not fully initialized")
             return False
+        job = _SOM_SERVER.queue[job_id]
+        if job is None:
+            return False
         return sanitize_communication(
-            _SOM_SERVER.queue.remove_and_free_potential_scanner_claim(job_id),
+            _SOM_SERVER.queue.remove_and_free_potential_scanner_claim(job),
         )
 
     @_verify_admin
-    def _server_flush_queue(self, user_id) -> bool:
+    def _server_flush_queue(self, user_id: str) -> bool:
         """Clears the queue
 
         Parameters
@@ -600,18 +619,19 @@ class InterfaceBuilder(SingeltonOneInit):
 
         while queue:
             job = queue.get_highest_priority()
-            queue.remove_and_free_potential_scanner_claim(job)
+            if job is None or not queue.remove_and_free_potential_scanner_claim(job):
+                return False
 
         return True
 
     @_verify_admin
     def _server_request_scanner_operation(
         self,
-        user_id,
+        user_id: str,
         job_id: str,
         scanner: Union[str, int],
         operation: str,
-    ):
+    ) -> str | bool:
         """Interface for subprocess to request scanner operations
 
         Parameters
@@ -685,7 +705,7 @@ class InterfaceBuilder(SingeltonOneInit):
 
             return False
 
-    def _server_get_fixtures(self, user_id=None) -> tuple[str, ...]:
+    def _server_get_fixtures(self, user_id: str | None = None) -> tuple[str, ...]:
         """Gives the names of the fixtures known to the server.
 
         Returns
@@ -704,9 +724,9 @@ class InterfaceBuilder(SingeltonOneInit):
     @_verify_admin
     def _server_create_analysis_job(
         self,
-        user_id,
-        analysis_model: dict,
-    ) -> bool:
+        user_id: str,
+        analysis_model: dict[str, object],
+    ) -> str | bool:
         """Enques a new analysis job.
 
         Parameters
@@ -753,9 +773,9 @@ class InterfaceBuilder(SingeltonOneInit):
     @_verify_admin
     def _server_create_feature_extract_job(
         self,
-        user_id,
-        feature_extract_model: dict,
-    ) -> bool:
+        user_id: str,
+        feature_extract_model: dict[str, object],
+    ) -> str | bool:
         """Enques a new feature extraction job.
 
         Parameters

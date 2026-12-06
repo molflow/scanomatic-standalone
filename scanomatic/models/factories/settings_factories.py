@@ -1,5 +1,3 @@
-from typing import cast
-
 import scanomatic.models.settings_models as settings_models
 from scanomatic.generics.abstract_model_factory import (
     AbstractModelFactory,
@@ -8,7 +6,7 @@ from scanomatic.generics.abstract_model_factory import (
 from scanomatic.io.power_manager import POWER_MANAGER_TYPE, POWER_MODES
 
 
-class PowerManagerFactory(AbstractModelFactory):
+class PowerManagerFactory(AbstractModelFactory[settings_models.PowerManagerModel]):
     MODEL = settings_models.PowerManagerModel
     STORE_SECTION_SERIALIZERS = {
         "type": POWER_MANAGER_TYPE,
@@ -21,15 +19,8 @@ class PowerManagerFactory(AbstractModelFactory):
         "power_mode": POWER_MODES
     }
 
-    @classmethod
-    def create(cls, **settings) -> settings_models.PowerManagerModel:
-        return cast(
-            settings_models.PowerManagerModel,
-            super(PowerManagerFactory, cls).create(**settings),
-        )
 
-
-class RPCServerFactory(AbstractModelFactory):
+class RPCServerFactory(AbstractModelFactory[settings_models.RPCServerModel]):
     MODEL = settings_models.RPCServerModel
     STORE_SECTION_SERIALIZERS = {
         "port": int,
@@ -37,15 +28,8 @@ class RPCServerFactory(AbstractModelFactory):
         "admin": bool,
     }
 
-    @classmethod
-    def create(cls, **settings) -> settings_models.RPCServerModel:
-        return cast(
-            settings_models.RPCServerModel,
-            super(RPCServerFactory, cls).create(**settings),
-        )
 
-
-class UIServerFactory(AbstractModelFactory):
+class UIServerFactory(AbstractModelFactory[settings_models.UIServerModel]):
     MODEL = settings_models.UIServerModel
     STORE_SECTION_SERIALIZERS = {
         "port": int,
@@ -53,15 +37,10 @@ class UIServerFactory(AbstractModelFactory):
         "master_key": str,
     }
 
-    @classmethod
-    def create(cls, **settings) -> settings_models.UIServerModel:
-        return cast(
-            settings_models.UIServerModel,
-            super(UIServerFactory, cls).create(**settings),
-        )
 
-
-class HardwareResourceLimitsFactory(AbstractModelFactory):
+class HardwareResourceLimitsFactory(
+    AbstractModelFactory[settings_models.HardwareResourceLimitsModel],
+):
     MODEL = settings_models.HardwareResourceLimitsModel
     STORE_SECTION_SERIALIZERS = {
         "memory_minimum_percent": float,
@@ -71,15 +50,8 @@ class HardwareResourceLimitsFactory(AbstractModelFactory):
         "checks_pass_needed": int
     }
 
-    @classmethod
-    def create(cls, **settings) -> settings_models.HardwareResourceLimitsModel:
-        return cast(
-            settings_models.HardwareResourceLimitsModel,
-            super(HardwareResourceLimitsFactory, cls).create(**settings),
-        )
 
-
-class MailFactory(AbstractModelFactory):
+class MailFactory(AbstractModelFactory[settings_models.MailModel]):
     MODEL = settings_models.MailModel
     STORE_SECTION_SERIALIZERS = {
         "server": str,
@@ -89,29 +61,22 @@ class MailFactory(AbstractModelFactory):
         "warn_scanning_done_minutes_before": float
     }
 
-    @classmethod
-    def create(cls, **settings) -> settings_models.MailModel:
-        return cast(
-            settings_models.MailModel,
-            super(MailFactory, cls).create(**settings),
-        )
 
-
-class PathsFactory(AbstractModelFactory):
+class PathsFactory(AbstractModelFactory[settings_models.PathsModel]):
     MODEL = settings_models.PathsModel
     STORE_SECTION_SERIALIZERS = {
         "projects_root": str,
     }
 
-    @classmethod
-    def create(cls, **settings) -> settings_models.PathsModel:
-        return cast(
-            settings_models.PathsModel,
-            super(PathsFactory, cls).create(**settings),
-        )
 
 
-def _scanner_model_serializer(enforce=None, serialize=None):
+ScannerModels = str | list[str] | tuple[str, ...] | dict[str, str]
+
+
+def _scanner_model_serializer(
+    enforce: ScannerModels | None = None,
+    serialize: ScannerModels | None = None,
+) -> ScannerModels | None:
     return (
         (
             [serialize[name] for name in sorted(serialize.keys())]
@@ -124,7 +89,7 @@ def _scanner_model_serializer(enforce=None, serialize=None):
     )
 
 
-class ApplicationSettingsFactory(AbstractModelFactory):
+class ApplicationSettingsFactory(AbstractModelFactory[settings_models.ApplicationSettingsModel]):
     MODEL = settings_models.ApplicationSettingsModel
     _SUB_FACTORIES: SubFactoryDict = {
         settings_models.PathsModel: PathsFactory,
@@ -153,10 +118,7 @@ class ApplicationSettingsFactory(AbstractModelFactory):
     }
 
     @classmethod
-    def create(cls, **settings) -> settings_models.ApplicationSettingsModel:
+    def create(cls, **settings: object) -> settings_models.ApplicationSettingsModel:
         if 'versions' in settings:
             del settings['versions']
-        return cast(
-            settings_models.ApplicationSettingsModel,
-            super(ApplicationSettingsFactory, cls).create(**settings),
-        )
+        return super().create(**settings)

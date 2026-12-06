@@ -2,13 +2,20 @@ import json
 import os
 import tempfile
 from collections import namedtuple
+from collections.abc import Callable, Iterator, Sequence
 from unittest import mock
+from unittest.mock import MagicMock
 
 import numpy as np
 import pytest
 
 from scanomatic.data_processing import calibration
+from scanomatic.data_processing.calibration import (
+    CalibrationData,
+    CalibrationValidation,
+)
 from scanomatic.io import ccc_data
+from scanomatic.io.ccc_data import CalibrationEntry, CalibrationMeasurement
 from scanomatic.io.paths import Paths
 
 # The curve fitting is done with coefficients as e^x, some tests
@@ -26,14 +33,15 @@ Paths().ccc_file_pattern = os.path.join(
 
 
 @pytest.fixture(scope='function')
-def ccc():
+def ccc() -> Iterator[CalibrationEntry]:
     _ccc = calibration.get_empty_ccc('test-ccc', 'pytest')
+    assert _ccc is not None
     calibration.__CCC[_ccc[calibration.CellCountCalibration.identifier]] = _ccc
     yield _ccc
     calibration.reload_cccs()
 
 
-def test_get_im_slice():
+def test_get_im_slice() -> None:
     """Test that _get_im_slice handles floats"""
     image = np.arange(0, 42).reshape((6, 7))
     model_tuple = namedtuple("model_tuple", ['x1', 'x2', 'y1', 'y2'])
@@ -41,14 +49,14 @@ def test_get_im_slice():
     assert calibration._get_im_slice(image, model).sum() == 207
 
 
-def test_poly_as_text():
+def test_poly_as_text() -> None:
     assert (
         calibration.poly_as_text(np.array([2, 0, -1, 0])) ==
         "y = -1.00E+00 x^1 + 2.00E+00 x^3"
     )
 
 
-def test_get_calibration_polynomial_residuals():
+def test_get_calibration_polynomial_residuals() -> None:
     colony_summer = calibration.get_calibration_optimization_function(2)
     data = calibration.CalibrationData(
         source_value_counts=[[10, 2], [3]],
@@ -67,7 +75,7 @@ def test_get_calibration_polynomial_residuals():
 
 class TestGetCalibrationOptimizationFunction:
 
-    def test_returns_expected_values(self):
+    def test_returns_expected_values(self) -> None:
         colony_summer = calibration.get_calibration_optimization_function(2)
         data = calibration.CalibrationData(
             source_value_counts=[[10, 2], [3]],
@@ -83,7 +91,7 @@ class TestGetCalibrationOptimizationFunction:
 
 
 class TestAccessToken:
-    def test_invalid_token(self, ccc):
+    def test_invalid_token(self, ccc: CalibrationEntry) -> None:
 
         assert not calibration.is_valid_edit_request(
             ccc[calibration.CellCountCalibration.identifier]
@@ -94,7 +102,7 @@ class TestAccessToken:
             access_token='bad',
         ), "Edit request worked, despite bad token"
 
-    def test_valid_token(self, ccc):
+    def test_valid_token(self, ccc: CalibrationEntry) -> None:
 
         assert calibration.is_valid_edit_request(
             ccc[calibration.CellCountCalibration.identifier],
@@ -104,11 +112,11 @@ class TestAccessToken:
         ) is True, "Edit request failed, despite valid token."
 
 
-def _fixture_load_ccc(rel_path):
+def _fixture_load_ccc(rel_path: str) -> CalibrationEntry:
     parent = os.path.dirname(__file__)
     with open(os.path.join(parent, rel_path), 'rb') as fh:
         data = json.load(fh)
-    _ccc = ccc_data.parse_ccc(data)
+    _ccc = ccc_data.parse_calibration_entry(data)
     if _ccc:
         calibration.__CCC[
             _ccc[calibration.CellCountCalibration.identifier]
@@ -118,35 +126,35 @@ def _fixture_load_ccc(rel_path):
 
 
 @pytest.fixture(scope='function')
-def edit_ccc():
+def edit_ccc() -> Iterator[CalibrationEntry]:
     _ccc = _fixture_load_ccc('data/test_good.ccc')
     yield _ccc
     calibration.reload_cccs()
 
 
 @pytest.fixture(scope='function')
-def edit_bad_slope_ccc():
+def edit_bad_slope_ccc() -> Iterator[CalibrationEntry]:
     _ccc = _fixture_load_ccc('data/test_badslope.ccc')
     yield _ccc
     calibration.reload_cccs()
 
 
 @pytest.fixture(scope='function')
-def full_ccc():
+def full_ccc() -> Iterator[CalibrationEntry]:
     _ccc = _fixture_load_ccc('data/TESTUMz.ccc')
     yield _ccc
     calibration.reload_cccs()
 
 
 @pytest.fixture(scope='function')
-def finalizable_ccc():
+def finalizable_ccc() -> Iterator[CalibrationEntry]:
     _ccc = _fixture_load_ccc('data/test_good.ccc')
     yield _ccc
     calibration.reload_cccs()
 
 
 @pytest.fixture(scope='function')
-def active_ccc():
+def active_ccc() -> Iterator[CalibrationEntry]:
     _ccc = _fixture_load_ccc('data/test_good.ccc')
     _ccc[
         calibration.CellCountCalibration.status
@@ -156,7 +164,7 @@ def active_ccc():
 
 
 @pytest.fixture(scope='function')
-def deleted_ccc():
+def deleted_ccc() -> Iterator[CalibrationEntry]:
     _ccc = _fixture_load_ccc('data/test_good.ccc')
     _ccc[
         calibration.CellCountCalibration.status
@@ -166,7 +174,7 @@ def deleted_ccc():
 
 
 @pytest.fixture(scope='function')
-def data_store_bad_ccc(edit_bad_slope_ccc):
+def data_store_bad_ccc(edit_bad_slope_ccc: CalibrationEntry) -> CalibrationData:
     return calibration._collect_all_included_data(edit_bad_slope_ccc)
 
 
@@ -178,14 +186,16 @@ class TestEditCCC:
         (0.99, 0.01, 0.06, calibration.CalibrationValidation.BadStatistics),
         (0.99, np.nan, 0.001, calibration.CalibrationValidation.BadStatistics),
     ))
-    def test_validate_bad_correlation(self, slope, p_value, stderr, expected):
+    def test_validate_bad_correlation(
+        self, slope: float, p_value: float, stderr: float, expected: CalibrationValidation
+    ) -> None:
         assert calibration.validate_polynomial(
             slope,
             p_value,
             stderr,
         ) == expected
 
-    def test_ccc_is_in_edit_mode(self, edit_ccc):
+    def test_ccc_is_in_edit_mode(self, edit_ccc: CalibrationEntry) -> None:
         assert (
             edit_ccc[calibration.CellCountCalibration.status]
             is calibration.CalibrationEntryStatus.UnderConstruction
@@ -195,7 +205,9 @@ class TestEditCCC:
             edit_ccc[calibration.CellCountCalibration.identifier]
         ), "Missing Identifier"
 
-    def test_ccc_collect_all_data_has_equal_length(self, data_store_bad_ccc):
+    def test_ccc_collect_all_data_has_equal_length(
+        self, data_store_bad_ccc: CalibrationData
+    ) -> None:
 
         lens = [
             len(getattr(data_store_bad_ccc, k)) for k in
@@ -205,13 +217,13 @@ class TestEditCCC:
 
     def test_ccc_collect_all_data_entries_has_equal_length(
         self,
-        data_store_bad_ccc,
-    ):
+        data_store_bad_ccc: CalibrationData,
+    ) -> None:
         values = data_store_bad_ccc.source_values
         counts = data_store_bad_ccc.source_value_counts
         assert all(len(v) == len(c) for v, c in zip(values, counts))
 
-    def test_construct_bad_polynomial(self, edit_bad_slope_ccc):
+    def test_construct_bad_polynomial(self, edit_bad_slope_ccc: CalibrationEntry) -> None:
         # The fixture needs to be included, otherwise test is not correct
         identifier = edit_bad_slope_ccc[
             calibration.CellCountCalibration.identifier]
@@ -221,6 +233,7 @@ class TestEditCCC:
         response = calibration.construct_polynomial(
             identifier, power, access_token=token)
 
+        assert response
         assert response['validation'] != 'OK'
         assert all(coeff >= 0 for coeff in response['polynomial_coefficients'])
 
@@ -229,7 +242,7 @@ class TestEditCCC:
 
         assert response['correlation']['p_value'] == pytest.approx(1)
 
-    def test_construct_good_polynomial(self, full_ccc):
+    def test_construct_good_polynomial(self, full_ccc: CalibrationEntry) -> None:
         # The fixture needs to be included, otherwise test is not correct
         identifier = full_ccc[calibration.CellCountCalibration.identifier]
         power = 5
@@ -244,6 +257,7 @@ class TestEditCCC:
             access_token=token,
         )
 
+        assert response
         assert response['validation'] == 'OK'
         assert all(coeff >= 0 for coeff in response['polynomial_coefficients'])
 
@@ -338,13 +352,13 @@ class TestEditCCC:
 
 
 class TestActivateCCC:
-    def test_has_selected_polynomial(self, finalizable_ccc):
+    def test_has_selected_polynomial(self, finalizable_ccc: CalibrationEntry) -> None:
         # The fixture needs to be included, otherwise test is not correct
         assert (
             calibration.has_valid_polynomial(finalizable_ccc) is True
         ), "CCC does not have valid polynomial"
 
-    def test_activated_status_is_set(self, finalizable_ccc):
+    def test_activated_status_is_set(self, finalizable_ccc: CalibrationEntry) -> None:
         # The fixture needs to be included, otherwise test is not correct
         identifier = finalizable_ccc[
             calibration.CellCountCalibration.identifier
@@ -362,7 +376,7 @@ class TestActivateCCC:
             == calibration.CalibrationEntryStatus.Active
         ), "CCC activation failed"
 
-    def test_activated_ccc_not_editable(self, active_ccc):
+    def test_activated_ccc_not_editable(self, active_ccc: CalibrationEntry) -> None:
         # The fixture needs to be included, otherwise test is not correct
         identifier = active_ccc[
             calibration.CellCountCalibration.identifier]
@@ -380,7 +394,7 @@ class TestActivateCCC:
 
         assert response is None, "Could edit active CCC but shouldn't have"
 
-    def test_activated_status_is_not_set_if_no_poly(self, edit_ccc):
+    def test_activated_status_is_not_set_if_no_poly(self, edit_ccc: CalibrationEntry) -> None:
         # The fixture needs to be included, otherwise test is not correct
         identifier = edit_ccc[
             calibration.CellCountCalibration.identifier]
@@ -399,7 +413,7 @@ class TestActivateCCC:
             == calibration.CalibrationEntryStatus.UnderConstruction
         ), "CCC activation worked but shouldn't have"
 
-    def test_activate_active_ccc(self, active_ccc):
+    def test_activate_active_ccc(self, active_ccc: CalibrationEntry) -> None:
         # The fixture needs to be included, otherwise test is not correct
         identifier = active_ccc[
             calibration.CellCountCalibration.identifier
@@ -422,7 +436,7 @@ class TestActivateCCC:
             == calibration.CalibrationEntryStatus.Active
         ), "CCC activation worked, but shouldn't have"
 
-    def test_activate_deleted_ccc(self, deleted_ccc):
+    def test_activate_deleted_ccc(self, deleted_ccc: CalibrationEntry) -> None:
         # The fixture needs to be included, otherwise test is not correct
         identifier = deleted_ccc[
             calibration.CellCountCalibration.identifier
@@ -448,7 +462,7 @@ class TestActivateCCC:
 
 class TestDeleteCCC:
 
-    def test_delete_active_ccc(self, active_ccc):
+    def test_delete_active_ccc(self, active_ccc: CalibrationEntry) -> None:
         # The fixture needs to be included, otherwise test is not correct
         identifier = active_ccc[
             calibration.CellCountCalibration.identifier
@@ -471,7 +485,7 @@ class TestDeleteCCC:
             == calibration.CalibrationEntryStatus.Active
         ), "CCC deletion worked, but shouldn't have"
 
-    def test_delete_deleted_ccc(self, deleted_ccc):
+    def test_delete_deleted_ccc(self, deleted_ccc: CalibrationEntry) -> None:
         # The fixture needs to be included, otherwise test is not correct
         identifier = deleted_ccc[
             calibration.CellCountCalibration.identifier
@@ -494,7 +508,7 @@ class TestDeleteCCC:
             == calibration.CalibrationEntryStatus.Deleted
         ), "CCC deletion had unforseen consequences"
 
-    def test_delete_editable_ccc(self, edit_ccc):
+    def test_delete_editable_ccc(self, edit_ccc: CalibrationEntry) -> None:
         # The fixture needs to be included, otherwise test is not correct
         identifier = edit_ccc[
             calibration.CellCountCalibration.identifier
@@ -522,11 +536,12 @@ class TestGettingActiveCCCs:
     @mock.patch(
         'scanomatic.data_processing.calibration.save_ccc_to_disk',
         return_value=True)
-    def setup_method(self, func, my_mock):
+    def setup_method(self, func: Callable[..., None], my_mock: MagicMock) -> None:
 
         calibration.reload_cccs()
 
         ccc1 = calibration.get_empty_ccc('Cylon', 'Boomer')
+        assert ccc1 is not None
         self._ccc_id1 = ccc1[calibration.CellCountCalibration.identifier]
         ccc1[calibration.CellCountCalibration.polynomial] = {
             calibration.CCCPolynomial.power: 5,
@@ -538,6 +553,7 @@ class TestGettingActiveCCCs:
         calibration.add_ccc(ccc1)
 
         ccc2 = calibration.get_empty_ccc('Deep Ones', 'Stross')
+        assert ccc2 is not None
         self._ccc_id2 = ccc2[calibration.CellCountCalibration.identifier]
         ccc2[calibration.CellCountCalibration.polynomial] = {
             calibration.CCCPolynomial.power: 5,
@@ -545,24 +561,24 @@ class TestGettingActiveCCCs:
         }
         calibration.add_ccc(ccc2)
 
-    def teardown_method(self):
+    def teardown_method(self) -> None:
         calibration.reload_cccs()
 
-    def test_exists_default_ccc_polynomial(self):
+    def test_exists_default_ccc_polynomial(self) -> None:
         assert calibration.get_polynomial_coefficients_from_ccc('default')
 
     @pytest.mark.parametrize('ccc_identifier', [None, 'TheDoctor', 'DEEPON'])
-    def test_invalid_ccc_raises_exception_for_poly(self, ccc_identifier):
+    def test_invalid_ccc_raises_exception_for_poly(self, ccc_identifier: None | str) -> None:
         with pytest.raises(KeyError):
             calibration.get_polynomial_coefficients_from_ccc(ccc_identifier)
 
-    def test_can_retrive_added_ccc_poly(self):
+    def test_can_retrive_added_ccc_poly(self) -> None:
         assert calibration.get_polynomial_coefficients_from_ccc(self._ccc_id1)
 
-    def test_gets_all_active_cccs(self):
+    def test_gets_all_active_cccs(self) -> None:
         assert len(calibration.get_active_cccs()) == 2
 
-    def test_get_polynomial_for_under_construction_raises(self):
+    def test_get_polynomial_for_under_construction_raises(self) -> None:
         with pytest.raises(KeyError):
             calibration.get_polynomial_coefficients_from_ccc(self._ccc_id2)
 
@@ -573,7 +589,9 @@ class TestSaving:
         return_value=True,
     )
     @mock.patch('scanomatic.data_processing.calibration.save_ccc')
-    def test_save_ccc(self, save_mock, validator_mock, ccc):
+    def test_save_ccc(
+        self, save_mock: MagicMock, validator_mock: MagicMock, ccc: CalibrationEntry
+    ) -> None:
         assert calibration.save_ccc_to_disk(ccc)
         assert not validator_mock.called
         assert save_mock.called
@@ -583,7 +601,9 @@ class TestSaving:
         return_value=True,
     )
     @mock.patch('scanomatic.data_processing.calibration.save_ccc')
-    def test_add_existing_ccc(self, save_mock, validator_mock, ccc):
+    def test_add_existing_ccc(
+        self, save_mock: MagicMock, validator_mock: MagicMock, ccc: CalibrationEntry
+    ) -> None:
         assert not calibration.add_ccc(ccc)
         assert not validator_mock.called
         assert not save_mock.called
@@ -593,8 +613,9 @@ class TestSaving:
         return_value=True,
     )
     @mock.patch('scanomatic.data_processing.calibration.save_ccc')
-    def test_add_ccc(self, save_mock, validator_mock):
+    def test_add_ccc(self, save_mock: MagicMock, validator_mock: MagicMock) -> None:
         ccc = calibration.get_empty_ccc('Bogus schmogus', 'Dr Lus')
+        assert ccc is not None
         assert calibration.add_ccc(ccc)
         assert not validator_mock.called
         assert save_mock.called
@@ -610,10 +631,11 @@ class TestSaving:
     )
     def test_activate_ccc(
         self,
-        poly_validator_mock,
-        save_mock,
-        validator_mock, ccc,
-    ):
+        poly_validator_mock: MagicMock,
+        save_mock: MagicMock,
+        validator_mock: MagicMock,
+        ccc: CalibrationEntry,
+    ) -> None:
         assert calibration.activate_ccc(
             ccc[calibration.CellCountCalibration.identifier],
             access_token='not used, but needed',
@@ -627,7 +649,9 @@ class TestSaving:
         return_value=True,
     )
     @mock.patch('scanomatic.data_processing.calibration.save_ccc')
-    def test_delete_ccc(self, save_mock, validator_mock, ccc):
+    def test_delete_ccc(
+        self, save_mock: MagicMock, validator_mock: MagicMock, ccc: CalibrationEntry
+    ) -> None:
         assert calibration.delete_ccc(
             ccc[calibration.CellCountCalibration.identifier],
             access_token='not used, but needed',
@@ -640,7 +664,9 @@ class TestSaving:
         return_value=True,
     )
     @mock.patch('scanomatic.data_processing.calibration.save_ccc')
-    def test_add_image_to_ccc(self, save_mock, validator_mock, ccc):
+    def test_add_image_to_ccc(
+        self, save_mock: MagicMock, validator_mock: MagicMock, ccc: CalibrationEntry
+    ) -> None:
 
         image_mock = mock.Mock()
         assert calibration.add_image_to_ccc(
@@ -657,10 +683,12 @@ class TestSaving:
         return_value=True,
     )
     @mock.patch('scanomatic.data_processing.calibration.save_ccc')
-    def test_set_image_info_to_ccc(self, save_mock, validator_mock, ccc):
+    def test_set_image_info_to_ccc(
+        self, save_mock: MagicMock, validator_mock: MagicMock, ccc: CalibrationEntry
+    ) -> None:
         assert calibration.set_image_info(
             ccc[calibration.CellCountCalibration.identifier],
-            0,
+            'image0',
             access_token='not used, but needed',
         )
         assert validator_mock.called
@@ -668,7 +696,7 @@ class TestSaving:
 
 
 class TestCCCEditValidator:
-    def test_allowed_knowing_id(self, ccc):
+    def test_allowed_knowing_id(self, ccc: CalibrationEntry) -> None:
         assert calibration._ccc_edit_validator(
             ccc[calibration.CellCountCalibration.identifier],
             access_token=ccc[
@@ -676,15 +704,16 @@ class TestCCCEditValidator:
             ],
         )
 
-    def test_bad_id_existing_ccc(self, ccc):
+    def test_bad_id_existing_ccc(self, ccc: CalibrationEntry) -> None:
 
         assert not calibration._ccc_edit_validator(
             ccc[calibration.CellCountCalibration.identifier],
             access_token='Something is wrong',
         )
 
-    def test_non_existing_ccc(self):
+    def test_non_existing_ccc(self) -> None:
         ccc = calibration.get_empty_ccc('Bogus schmogus leoii', 'Dr Lus')
+        assert ccc is not None
         assert not calibration._ccc_edit_validator(
             ccc[calibration.CellCountCalibration.identifier],
             access_token=ccc[
@@ -692,7 +721,7 @@ class TestCCCEditValidator:
             ],
         )
 
-    def test_no_access_(self, ccc):
+    def test_no_access_(self, ccc: CalibrationEntry) -> None:
         assert not calibration._ccc_edit_validator(
             ccc[calibration.CellCountCalibration.identifier],
         )
@@ -700,7 +729,7 @@ class TestCCCEditValidator:
 
 class TestSetColonyCompressedData:
     @pytest.fixture(autouse=True)
-    def save_ccc_to_disk(self):
+    def save_ccc_to_disk(self) -> Iterator[None]:
         with mock.patch(
             'scanomatic.data_processing.calibration.save_ccc_to_disk',
             return_value=True,
@@ -708,12 +737,12 @@ class TestSetColonyCompressedData:
             yield
 
     @pytest.fixture
-    def measurement(self, ccc):
+    def measurement(self, ccc: CalibrationEntry) -> CalibrationMeasurement:
         identifier = ccc[calibration.CellCountCalibration.identifier]
         access_token = ccc[calibration.CellCountCalibration.edit_access_token]
         image_identifier = 'image0'
-        plate_id = 'plate0'
-        colony_data: dict = {}
+        plate_id = 0
+        colony_data = CalibrationMeasurement()
         ccc[calibration.CellCountCalibration.images] = [
             {
                 calibration.CCCImage.identifier: image_identifier,
@@ -761,41 +790,41 @@ class TestSetColonyCompressedData:
 
         return (
             ccc[calibration.CellCountCalibration.images][0]
-            [calibration.CCCImage.plates]['plate0']
+            [calibration.CCCImage.plates][plate_id]
             [calibration.CCCPlate.compressed_ccc_data][(0, 0)]
         )
 
-    def test_source_values(self, measurement):
+    def test_source_values(self, measurement: CalibrationMeasurement) -> None:
         assert measurement[
             calibration.CCCMeasurement.source_values
         ] == (0, 1, 2)
 
-    def test_source_value_counts(self, measurement):
+    def test_source_value_counts(self, measurement: CalibrationMeasurement) -> None:
         assert measurement[
             calibration.CCCMeasurement.source_value_counts
         ] == (1, 2, 1)
 
-    def test_cell_count(self, measurement):
+    def test_cell_count(self, measurement: CalibrationMeasurement) -> None:
         assert measurement[calibration.CCCMeasurement.cell_count] == 1234
 
 
 class TestConstructPolynomial:
 
     @pytest.fixture(scope='session')
-    def poly2(self):
+    def poly2(self) -> calibration.ColonySum:
         return calibration.get_calibration_optimization_function(2)
 
     @pytest.fixture(scope='session')
-    def poly4(self):
+    def poly4(self) -> calibration.ColonySum:
         return calibration.get_calibration_optimization_function(4)
 
     @pytest.mark.parametrize("data_store", (
         calibration.CalibrationData([], [], []),
-        calibration.CalibrationData([1], [[1]], [[1]]),
-        calibration.CalibrationData([1], [[1]], [[6]]),
-        calibration.CalibrationData([1], [[1, 4]], [[6, 2]])
+        calibration.CalibrationData([[1]], [[1]], [1]),
+        calibration.CalibrationData([[1]], [[1]], [6]),
+        calibration.CalibrationData([[1, 2]], [[1, 4]], [6])
     ))
-    def test_too_little_data_raises(self, data_store):
+    def test_too_little_data_raises(self, data_store: CalibrationData) -> None:
 
         with pytest.raises(calibration.CCCConstructionError):
             calibration.calculate_polynomial(data_store, 5).tolist()
@@ -819,11 +848,11 @@ class TestConstructPolynomial:
     ))
     def test_calibration_curve_fit_polynomial_function_many_colonies(
         self,
-        calibration_data,
-        coeffs,
-        expected,
-        poly2,
-    ):
+        calibration_data: CalibrationData,
+        coeffs: tuple[float, ...],
+        expected: tuple[int, ...],
+        poly2: calibration.ColonySum,
+    ) -> None:
         assert poly2(calibration_data, *coeffs) == expected
 
     @pytest.mark.parametrize("calibration_data,coeffs,expected", (
@@ -870,11 +899,11 @@ class TestConstructPolynomial:
     ))
     def test_calibration_curve_fit_polynomial_function_each_coeff(
         self,
-        calibration_data,
-        coeffs,
-        expected,
-        poly4,
-    ):
+        calibration_data: CalibrationData,
+        coeffs: tuple[float, ...],
+        expected: tuple[int, ...],
+        poly4: calibration.ColonySum,
+    ) -> None:
         assert poly4(calibration_data, *coeffs) == pytest.approx(expected)
 
     @pytest.mark.parametrize('x, coeffs, test_coeffs', (
@@ -887,10 +916,10 @@ class TestConstructPolynomial:
     ))
     def test_calibration_functions_give_equal_results(
         self,
-        x,
-        coeffs,
-        test_coeffs,
-    ):
+        x: int,
+        coeffs: list[int],
+        test_coeffs: Sequence[float],
+    ) -> None:
 
         poly_fitter = calibration.get_calibration_optimization_function(
             len(test_coeffs),
@@ -904,7 +933,7 @@ class TestConstructPolynomial:
             )[0],
         )
 
-    def test_calculate_polynomial(self):
+    def test_calculate_polynomial(self) -> None:
         data_store = calibration.CalibrationData(
             source_values=[
                 [1, 4, 5],
@@ -935,7 +964,7 @@ class TestConstructPolynomial:
 
 class TestGetAllColonyData:
 
-    def test_gets_all_included_colonies_in_empty_ccc(self, ccc):
+    def test_gets_all_included_colonies_in_empty_ccc(self, ccc: CalibrationEntry) -> None:
         ccc_id = ccc[calibration.CellCountCalibration.identifier]
         colonies = calibration.get_all_colony_data(ccc_id)
         assert colonies['source_values'] == []
@@ -945,7 +974,7 @@ class TestGetAllColonyData:
         assert colonies['max_source_values'] == 0
         assert colonies['max_source_counts'] == 0
 
-    def test_gets_all_included_colonies_in_ccc(self, edit_ccc):
+    def test_gets_all_included_colonies_in_ccc(self, edit_ccc: CalibrationEntry) -> None:
         ccc_id = edit_ccc[calibration.CellCountCalibration.identifier]
         colonies = calibration.get_all_colony_data(ccc_id)
         assert len(colonies['source_values']) == 16
@@ -955,7 +984,7 @@ class TestGetAllColonyData:
         assert colonies['max_source_values'] == 30.68582517095
         assert colonies['max_source_counts'] == 21562
 
-    def test_doesnt_scramble_data_while_sorting(self, edit_ccc):
+    def test_doesnt_scramble_data_while_sorting(self, edit_ccc: CalibrationEntry) -> None:
         ccc_id = edit_ccc[calibration.CellCountCalibration.identifier]
         colonies = calibration.get_all_colony_data(ccc_id)
         assert colonies['source_values'][0] == [

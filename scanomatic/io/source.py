@@ -1,7 +1,8 @@
 import json
 import os
+from collections.abc import Callable
 from subprocess import PIPE, Popen, call
-from typing import Any, Optional
+from typing import Optional, TypeVar
 
 import requests
 
@@ -10,10 +11,15 @@ from scanomatic.io.logger import get_logger
 
 from .paths import Paths
 
+V = TypeVar("V", str, tuple[int, ...])
+R = TypeVar("R")
+
 _logger = get_logger("Source Checker")
 
 
-def _read_source_version(base_path) -> Optional[str]:
+def _read_source_version(base_path: str | None) -> Optional[str]:
+    if base_path is None:
+        return None
     try:
         with open(os.path.join(base_path, "scanomatic", "__init__.py")) as fh:
             for line in fh:
@@ -26,7 +32,7 @@ def _read_source_version(base_path) -> Optional[str]:
     return None
 
 
-def _load_source_information() -> dict[str, Any]:
+def _load_source_information() -> dict[str, str | None]:
     try:
         with open(Paths().source_location_file, 'r') as fh:
             return json.load(fh)
@@ -42,7 +48,9 @@ def _load_source_information() -> dict[str, Any]:
     return {'location': None, 'branch': None}
 
 
-def get_source_information(test_info=False, force_location=None):
+def get_source_information(
+    test_info: bool = False, force_location: str | None = None
+) -> dict[str, str | None]:
 
     data = _load_source_information()
 
@@ -66,7 +74,7 @@ def get_source_information(test_info=False, force_location=None):
     return data
 
 
-def has_source(path=None) -> bool:
+def has_source(path: str | None = None) -> bool:
     if path is None:
         path = get_source_information()['location']
 
@@ -76,9 +84,9 @@ def has_source(path=None) -> bool:
         return False
 
 
-def _git_root_navigator(f):
+def _git_root_navigator(f: Callable[[str], R]) -> Callable[[str], R]:
 
-    def _wrapped(path):
+    def _wrapped(path: str) -> R:
 
         directory = os.getcwd()
         os.chdir(path)
@@ -98,7 +106,7 @@ def _manual_git_branch_test() -> Optional[str]:
 
 
 @_git_root_navigator
-def is_under_git_control(path) -> bool:
+def is_under_git_control(path: str) -> bool:
     try:
         retcode = call(['git', 'rev-parse'])
     except OSError:
@@ -107,7 +115,7 @@ def is_under_git_control(path) -> bool:
 
 
 @_git_root_navigator
-def get_active_branch(path) -> Optional[str]:
+def get_active_branch(path: str) -> Optional[str]:
     branch = None
     try:
         p = Popen(['git', 'branch', '--list'], stdout=PIPE)
@@ -124,9 +132,9 @@ def get_active_branch(path) -> Optional[str]:
 
 
 def git_version(
-    git_repo='https://raw.githubusercontent.com/local-minimum/scanomatic',
-    branch='master',
-    suffix='scanomatic/__init__.py',
+    git_repo: str = 'https://raw.githubusercontent.com/local-minimum/scanomatic',
+    branch: str = 'master',
+    suffix: str = 'scanomatic/__init__.py',
 ) -> str:
     global _logger
     uri = "/".join((git_repo, branch, suffix))
@@ -151,27 +159,11 @@ def parse_version(version: Optional[str] = get_version()) -> tuple[int, ...]:
     )
 
 
-def highest_version(v1, v2):
-    global _logger
-    comparable = min(len(v) for v in (v1, v2))
-    for i in range(comparable):
-        if v1[i] == v2[i]:
-            continue
-        elif v1[i] > v2[i]:
-            return v1
-        else:
-            return v2
-
-    if len(v1) >= len(v2):
-        return v1
-    elif len(v2) > len(v1):
-        return v2
-
-    _logger.warning("None of the versions is a version!")
-    return None
+def highest_version(v1: V, v2: V) -> V:
+    return max(v1, v2)
 
 
-def next_subversion(branch, current=None) -> tuple[int, ...]:
+def next_subversion(branch: str, current: str | None = None) -> tuple[int, ...]:
     online_version = git_version(branch=branch)
     version = parse_version(
         highest_version(

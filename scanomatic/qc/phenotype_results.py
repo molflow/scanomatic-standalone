@@ -1,24 +1,29 @@
 import re
-from functools import wraps
+from collections.abc import Iterator, Sequence
 from itertools import chain, product
+from pathlib import Path
 from typing import Optional
 
-import matplotlib  # type: ignore
-import matplotlib.pyplot as plt  # type: ignore
+import matplotlib
+import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
-import scipy.cluster.hierarchy as sch  # type: ignore
+import scipy.cluster.hierarchy as sch
 from matplotlib import patches as mpatches
-from matplotlib.font_manager import FontProperties  # type: ignore
-from matplotlib.lines import Line2D  # type: ignore
-from mpl_toolkits.axes_grid1 import make_axes_locatable  # type: ignore
-from scipy.ndimage import label  # type: ignore
+from matplotlib.artist import Artist
+from matplotlib.axes import Axes
+from matplotlib.colors import Colormap
+from matplotlib.figure import Figure
+from matplotlib.font_manager import FontProperties
+from matplotlib.lines import Line2D
+from mpl_toolkits.axes_grid1 import make_axes_locatable
+from scipy.ndimage import label
 
 from scanomatic.data_processing.growth_phenotypes import Phenotypes
 from scanomatic.data_processing.phases.features import (
     CurvePhasePhenotypes,
     get_phase_assignment_frequencies,
-    get_variance_decomposition_by_phase
+    get_variance_decomposition_by_phase,
 )
 from scanomatic.data_processing.phases.segmentation import (
     DEFAULT_THRESHOLDS,
@@ -29,11 +34,13 @@ from scanomatic.data_processing.phases.segmentation import (
     get_barad_dur_towers,
     get_curve_classification_in_steps,
     get_data_needed_for_segmentation,
-    get_linear_non_flat_extension_per_position
+    get_linear_non_flat_extension_per_position,
 )
 from scanomatic.data_processing.phenotyper import Phenotyper
+from scanomatic.generics.phenotype_filter import FilterArray
 from scanomatic.io.logger import get_logger
 from scanomatic.io.movie_writer import MovieWriter
+from scanomatic.models.phases_models import SegmentationModel
 
 _logger = get_logger("Phenotype Results QC")
 
@@ -60,49 +67,59 @@ PHASE_PLOTTING_COLORS = {
 }
 
 
-@wraps
-def _validate_input(f):
-    def _wrapped(*args, **kwargs):
-        if len(args) > 0 and isinstance(args[0], str):
-            args = list(args)
-            args[0] = Phenotyper.LoadFromState(args[0])
-        elif (
-            'phenotypes' in kwargs
-            and isinstance(kwargs['phenotypes'], str)
-        ):
-            kwargs['phenotypes'] = Phenotyper.LoadFromState(
-                kwargs['phenotypes'],
-            )
-        return f(*args, **kwargs)
-
-    return _wrapped
+def _load_phenotyper(source: Phenotyper | str) -> Phenotyper:
+    return Phenotyper.LoadFromState(source) if isinstance(source, str) else source
 
 
-def _setup_figure(f):
-    def _wrapped(*args, **kwargs):
-        def _isdefault(val):
-            return val not in kwargs or kwargs[val] is None
-
-        if _isdefault('f') and _isdefault('ax'):
-            kwargs['f'] = plt.figure()
-            kwargs['ax'] = kwargs['f'].gca()
-        elif _isdefault('f'):
-            kwargs['f'] = kwargs['ax'].figure
-        elif _isdefault('ax'):
-            kwargs['ax'] = kwargs['f'].gca()
-
-        return f(*args, **kwargs)
-
-    return _wrapped
+def _smoothed_plate(phenotyper: Phenotyper, plate: int) -> np.ndarray:
+    data = phenotyper.smooth_growth_data
+    if data is None or data[plate] is None:
+        raise ValueError(f"No smoothed growth curves on plate {plate}")
+    return data[plate]
 
 
-@_validate_input
-def get_position_phenotypes(phenotypes, plate, position_selection=None):
-    return {
-        phenotype.name: phenotypes.get_phenotype(
-            phenotype
-        )[plate][position_selection] for phenotype in Phenotypes
-    }
+def _figure_and_axes(fig: Figure | None, ax: Axes | None) -> tuple[Figure, Axes]:
+    if ax is None:
+        if fig is None:
+            fig = plt.figure()
+        ax = fig.gca()
+    elif fig is None:
+        fig = ax.get_figure(root=True)
+        if fig is None:
+            raise ValueError("The supplied axes do not belong to a figure")
+    return fig, ax
+
+
+def get_position_phenotypes(
+    phenotypes: Phenotyper | str,
+    plate: int,
+    position_selection: tuple[int, int] | np.ndarray | None = None,
+) -> dict[str, object]:
+    phenotypes = _load_phenotyper(phenotypes)
+    result = {}
+    for phenotype in Phenotypes:
+        plate_values = phenotypes.get_phenotype(phenotype)[plate]
+        result[phenotype.name] = None if plate_values is None else plate_values[position_selection]
+    return result
+
+
+def _fill_masked_phenotypes(values: np.ndarray, nan_to_mean: bool) -> np.ndarray:
+    """Fill a positions-by-phenotypes matrix before clustering."""
+    if not isinstance(values, np.ma.MaskedArray):
+        return values
+    mask = np.ma.getmaskarray(values)
+    data = np.asarray(values)
+    if mask.any():
+        data = data.copy()
+        if nan_to_mean:
+            for column, missing in zip(data.T, mask.T):
+                if missing.any():
+                    column[missing] = column[~missing].mean()
+            print("\n**WARNING** Setting masked values to phenotype means\n")
+        else:
+            data[mask] = 0
+            print("\n**WARNING** Setting masked values to 0\n")
+    return data
 
 
 def get_linkage_matrix(
@@ -110,8 +127,8 @@ def get_linkage_matrix(
     clust_method: str = 'single',
     clust_metric: str = 'euclidean',
     nan_to_mean: bool = True,
-    drop_low_cov_phenotypes: float = 0.01,
-):
+    drop_low_cov_phenotypes: float | None = 0.01,
+) -> np.ndarray:
     if aligned_phases.ndim > 2:
         aligned_phases = aligned_phases.reshape(
             (np.prod(aligned_phases.shape[:-1]), ) + aligned_phases.shape[-1:]
@@ -120,19 +137,7 @@ def get_linkage_matrix(
     if not np.isfinite(aligned_phases).all():
         aligned_phases = np.ma.masked_invalid(aligned_phases)
 
-    if hasattr(aligned_phases, 'mask') and aligned_phases.mask.any():
-        mask = aligned_phases.mask
-        aligned_phases = aligned_phases.data
-        if nan_to_mean:
-            for i in range(aligned_phases.shape[1]):
-                if mask[:, i].any():
-                    aligned_phases[:, i][mask[:, i]] = (
-                        aligned_phases[:, i][mask[:, i] == np.False_].mean()
-                    )
-            print("\n**WARNING** Setting masked values to phenotype means\n")
-        else:
-            aligned_phases[mask] = 0
-            print("\n**WARNING** Setting masked values to 0\n")
+    aligned_phases = _fill_masked_phenotypes(aligned_phases, nan_to_mean)
 
     if drop_low_cov_phenotypes is not None:
         cov = aligned_phases.var(axis=0) / aligned_phases.mean(axis=0)
@@ -149,8 +154,8 @@ def plot_plate_clustered_heatmap(
     shape: tuple[int, int],
     c: np.ndarray,
     similarity_threshold: float = 0.25,
-    cmap=plt.cm.jet,
-):
+    cmap: Colormap = plt.get_cmap("jet"),
+) -> Figure:
     z = sch.dendrogram(c, no_plot=True, color_threshold=similarity_threshold)
     plate = np.zeros(shape, dtype=float) * np.nan
     colors = tuple(np.unique(z["color_list"]))
@@ -172,13 +177,13 @@ def plot_plate_clustered_heatmap(
 
 def plot_phase_correlation_dendrogram(
     aligned_phases: np.ndarray,
-    phase_labels,
+    phase_labels: Sequence[tuple[CurvePhases, Sequence[CurvePhasePhenotypes]]],
     clust_method: str = 'single',
     clust_metric: str = 'euclidean',
-    cmap=plt.cm.jet,
+    cmap: Colormap = plt.get_cmap("jet"),
     vmax: Optional[float] = None,
     nan_to_mean: bool = True,
-):
+) -> Figure:
 
     print("Reshaping")
     if aligned_phases.ndim > 2:
@@ -205,25 +210,13 @@ def plot_phase_correlation_dendrogram(
     for i in range(phase_key.shape[1]):
         phase_key[:, i] *= vmax / phase_key[:, i].max()
 
-    if hasattr(aligned_phases, 'mask') and aligned_phases.mask.any():
-        mask = aligned_phases.mask
-        aligned_phases = aligned_phases.data
-        if nan_to_mean:
-            for i in range(aligned_phases.shape[0]):
-                if mask[i].any():
-                    aligned_phases[i][mask[i]] = (
-                        aligned_phases[i][mask[i] == np.False_].mean()
-                    )
-            print("\n**WARNING** Setting masked values to phenotype means\n")
-        else:
-            aligned_phases[mask] = 0
-            print("\n**WARNING** Setting masked values to 0\n")
+    aligned_phases = _fill_masked_phenotypes(aligned_phases.T, nan_to_mean).T
 
     f = plt.figure("Phase Correlations")
     ax_low = 0.01
     ax_height = 0.85
 
-    dend_ax = f.add_axes([0.05, ax_low, 0.4, ax_height])
+    dend_ax = f.add_axes((0.05, ax_low, 0.4, ax_height))
     dend_ax.axis("off")
     print("Calculating linkage")
     linkage_mat = sch.linkage(
@@ -252,7 +245,7 @@ def plot_phase_correlation_dendrogram(
     idx1 = dendrogram['leaves']
 
     print("Plotting heatmap")
-    heat_ax = f.add_axes([0.45, ax_low, 0.15, ax_height])
+    heat_ax = f.add_axes((0.45, ax_low, 0.15, ax_height))
     heat_ax.matshow(
         phase_key[idx1, :],
         origin='lower',
@@ -275,7 +268,7 @@ def plot_phase_correlation_dendrogram(
     heat_ax.spines['bottom'].set_visible(False)
     print("Plotting legends")
 
-    def proxy_line(color):
+    def proxy_line(color: tuple[float, float, float, float]) -> Line2D:
         return Line2D(
             [0],
             [0],
@@ -366,9 +359,9 @@ def plot_phase_correlation_dendrogram(
     return f
 
 
-@_validate_input
-def plot_plate_phase_assigment_frequencies(phenotypes, plate):
+def plot_plate_phase_assigment_frequencies(phenotypes: Phenotyper | str, plate: int) -> Figure:
 
+    phenotypes = _load_phenotyper(phenotypes)
     data = get_phase_assignment_frequencies(phenotypes, plate)
     data = data / data.sum(axis=1)[..., np.newaxis].astype(float)
     cum_data = np.cumsum(data, axis=1)
@@ -393,9 +386,10 @@ def plot_plate_phase_assigment_frequencies(phenotypes, plate):
         )
 
     tax = ax.twinx()
-    a, b, c = phenotypes.smooth_growth_data[plate].shape
+    smooth = _smoothed_plate(phenotypes, plate)
+    a, b, c = smooth.shape
     var = np.ma.masked_invalid(
-        np.log2(phenotypes.smooth_growth_data[plate]).reshape(a * b, c),
+        np.log2(smooth).reshape(a * b, c),
     ).var(axis=0)
 
     tax.plot(
@@ -441,7 +435,7 @@ def plot_plate_phase_assigment_frequencies(phenotypes, plate):
     ax3.axis("off")
     ax3.legend(
         ax.lines + tax.lines,
-        [line.get_label() for line in ax.lines + tax.lines],
+        [str(line.get_label()) for line in ax.lines + tax.lines],
         loc="center",
         fontsize='small',
         numpoints=1,
@@ -452,16 +446,16 @@ def plot_plate_phase_assigment_frequencies(phenotypes, plate):
     return f
 
 
-@_validate_input
 def plot_plate_phase_pop_size_variance_decomp(
-    phenotypes,
-    plate,
+    phenotypes: Phenotyper | str,
+    plate: int,
     relative: bool = False,
     min_members: int = 0,
-):
+) -> Figure:
 
     # Prepare the data
-    log2_smooth = np.log2(phenotypes.smooth_growth_data[plate])
+    phenotypes = _load_phenotyper(phenotypes)
+    log2_smooth = np.log2(_smoothed_plate(phenotypes, plate))
     phase_var = np.zeros(
         (
             max(phase.value for phase in CurvePhases) + 1,
@@ -551,7 +545,7 @@ def plot_plate_phase_pop_size_variance_decomp(
         ax.set_ylabel("Log2 Population Size Variance for curves in phase")
         ax.legend(
             ax.lines + tax.lines,
-            [line.get_label() for line in ax.lines + tax.lines],
+            [str(line.get_label()) for line in ax.lines + tax.lines],
             loc="upper right",
             fontsize='x-small',
             numpoints=1,
@@ -569,23 +563,23 @@ def plot_plate_phase_pop_size_variance_decomp(
     return f
 
 
-@_validate_input
 def plot_plate_heatmap(
-    phenotypes,
-    plate_index,
-    measure=None,
+    phenotypes: Phenotyper | str,
+    plate_index: int,
+    measure: Phenotypes | None = None,
     use_common_value_axis: bool = True,
     vmin: Optional[float] = None,
     vmax: Optional[float] = None,
     show_color_bar: bool = True,
     horizontal_orientation: bool = True,
-    cm=plt.cm.RdBu_r,
+    cm: Colormap = plt.get_cmap("RdBu_r"),
     title_text: Optional[str] = None,
     hide_axis: bool = False,
-    fig=None,
+    fig: Figure | None = None,
     save_target: Optional[str] = None,
     normalized: bool = False,
-):
+) -> Figure:
+    phenotypes = _load_phenotyper(phenotypes)
     if measure is None:
         measure = Phenotypes.GenerationTime
 
@@ -608,32 +602,37 @@ def plot_plate_heatmap(
     if title_text is not None:
         ax.set_title(title_text)
 
+    plates = phenotypes.get_phenotype(measure, normalized=normalized)
+    values = plates[plate_index]
+    if values is None:
+        _logger.error(f"No {measure.name} data on plate {plate_index}")
+        return fig
     try:
-        plate_data = phenotypes.get_phenotype(
-            measure,
-            normalized=normalized,
-        )[plate_index].astype(float)
-    except ValueError:
-        _logger.error(
-            f"The phenotype {measure} is not scalar and thus can't be displayed as a heatmap",  # noqa: E501
+        plate_data = np.ma.masked_invalid(
+            (values.masked() if isinstance(values, FilterArray) else np.ma.asarray(values)).astype(float)
         )
+    except (TypeError, ValueError):
+        _logger.error(f"The phenotype {measure} is not scalar and cannot be displayed as a heatmap")
         return fig
 
     if not horizontal_orientation:
         plate_data = plate_data.T
-
-    if plate_data[np.isfinite(plate_data)].size == 0:
+    if not plate_data.count():
         _logger.error("No finite data")
         return fig
 
-    if None in (vmin, vmax):
-        vmin = plate_data[np.isfinite(plate_data)].min()
-        vmax = plate_data[np.isfinite(plate_data)].max()
-
+    if vmin is None or vmax is None:
+        low, high = float(plate_data.min()), float(plate_data.max())
         if use_common_value_axis:
-            for plate in phenotypes.get_phenotype(measure):
-                vmin = min(vmin, plate.min())
-                vmax = max(vmax, plate.max())
+            for plate in plates:
+                if plate is None:
+                    continue
+                other = np.ma.masked_invalid(plate.masked() if isinstance(plate, FilterArray) else plate)
+                if other.count():
+                    low = min(low, float(other.min()))
+                    high = max(high, float(other.max()))
+        vmin = low if vmin is None else vmin
+        vmax = high if vmax is None else vmax
 
     font = {
         'family': 'sans',
@@ -644,11 +643,11 @@ def plot_plate_heatmap(
     matplotlib.rc('font', **font)
 
     ax.imshow(
-        plate_data.mask,
+        np.ma.getmaskarray(plate_data),
         vmin=0,
         vmax=2,
         interpolation="nearest",
-        cmap=plt.cm.Greys,
+        cmap=plt.get_cmap("Greys"),
     )
     im = ax.imshow(
         plate_data,
@@ -673,25 +672,25 @@ def plot_plate_heatmap(
     return fig
 
 
-@_validate_input
 def plot_all_curves_and_smoothing(
-    phenotyper_object,
-    id_plate,
-    f=None,
+    phenotyper_object: Phenotyper | str,
+    id_plate: int,
+    f: Figure | None = None,
     smoothing_label: str = "Smoothed",
     smoothing_color: Optional[str] = None,
     plot_raw: bool = True,
     set_title: bool = True,
     plot_from_pos: Optional[tuple[int, int]] = None,
     plot_to_pos: Optional[tuple[int, int]] = None,
-):
+) -> Figure:
 
+    phenotyper_object = _load_phenotyper(phenotyper_object)
     if f is None:
         f = plt.figure("Plate {0} curves".format(id_plate + 1))
 
     f.clf()
 
-    plate = phenotyper_object.smooth_growth_data[id_plate]
+    plate = _smoothed_plate(phenotyper_object, id_plate)
     if not plot_from_pos:
         plot_from_pos = (0, 0)
     if not plot_to_pos:
@@ -718,7 +717,7 @@ def plot_all_curves_and_smoothing(
                 times,
                 curve,
                 '+',
-                basey=2,
+                base=2,
                 ms=2,
                 label="Raw data",
                 color=PHASE_PLOTTING_COLORS['raw'],
@@ -727,7 +726,7 @@ def plot_all_curves_and_smoothing(
         ax.semilogy(
             times,
             curve,
-            basey=2,
+            base=2,
             label=smoothing_label,
             color=smoothing_color,
         )
@@ -753,24 +752,24 @@ def plot_all_curves_and_smoothing(
     return f
 
 
-@_validate_input
 def plot_phases_all_curves(
-    phenotyper_object,
-    id_plate,
-    f=None,
+    phenotyper_object: Phenotyper | str,
+    id_plate: int,
+    f: Figure | None = None,
     set_title: bool = False,
     plot_from_pos: Optional[tuple[int, int]] = None,
     plot_to_pos: Optional[tuple[int, int]] = None,
     plot_derivative: bool = False,
     hide_all_legends: bool = True,
-):
+) -> Figure:
 
+    phenotyper_object = _load_phenotyper(phenotyper_object)
     if f is None:
         f = plt.figure("Plate {0} phases".format(id_plate + 1))
     else:
         f.clf()
 
-    plate = phenotyper_object.smooth_growth_data[id_plate]
+    plate = _smoothed_plate(phenotyper_object, id_plate)
     if not plot_from_pos:
         plot_from_pos = (0, 0)
     if not plot_to_pos:
@@ -800,6 +799,8 @@ def plot_phases_all_curves(
             (id1, id2),
         ) if plot_derivative else None
         phases = phenotyper_object.get_curve_phases(id_plate, id1, id2)
+        if phases is None:
+            phases = np.full(times.shape, CurvePhases.Undetermined.value, dtype=int)
 
         plot_phases_from_data(
             times,
@@ -822,18 +823,14 @@ def plot_phases_all_curves(
     return f
 
 
-@_validate_input
 def plot_phases_legend(
-    f=None,
+    f: Figure | None = None,
     colors: Optional[dict[CurvePhases, str]] = None,
-):
+) -> Figure:
     if f is None:
         f = plt.figure("Phases legend")
     else:
         f.clf()
-    if colors is None:
-        colors = PHASE_PLOTTING_COLORS
-
     ax = f.gca()
 
     legend = []
@@ -841,7 +838,7 @@ def plot_phases_legend(
         if phase is CurvePhases.Multiple:
             continue
         legend.append(mpatches.Patch(
-            color=colors[phase],
+            color=PHASE_PLOTTING_COLORS[phase] if colors is None else colors[phase],
             label=re.sub(r"([a-z])([A-Z])", r'\1 \2', phase.name),
         ))
 
@@ -858,17 +855,17 @@ def plot_phases_legend(
     return f
 
 
-@_validate_input
-@_setup_figure
 def plot_barad_dur_plot(
-    phenotyper_object,
-    plate,
+    phenotyper_object: Phenotyper | str,
+    plate: int,
     pos: tuple[int, int],
     plot_curve: bool = False,
     plot_final_phases: bool = False,
-    f=None,
-    ax=None,
-):
+    f: Figure | None = None,
+    ax: Axes | None = None,
+) -> Figure:
+    phenotyper_object = _load_phenotyper(phenotyper_object)
+    f, ax = _figure_and_axes(f, ax)
 
     model = get_data_needed_for_segmentation(
         phenotyper_object,
@@ -880,6 +877,11 @@ def plot_barad_dur_plot(
         model,
         DEFAULT_THRESHOLDS,
     )
+    if (
+        model.phases is None or model.times is None
+        or model.pos is None or model.log2_curve is None
+    ):
+        raise ValueError("The segmentation model is missing curve data")
     model.phases[classifier_flat(model)[1]] = CurvePhases.Flat.value
 
     flat_filt = model.phases == CurvePhases.Flat.value
@@ -907,8 +909,12 @@ def plot_barad_dur_plot(
             model.pos,
         ),
     )
-    legend_handles = []
-    legend_labels = []
+    legend_handles: list[Artist] = []
+    legend_labels: list[str] = []
+
+    def add_legend(artist: Artist | None, label: str) -> None:
+        legend_handles.append(artist if artist is not None else mpatches.Patch(visible=False))
+        legend_labels.append(label if artist is not None else f"{label} (missing)")
 
     line_out = None
     for i in range(1, n_flats + 1):
@@ -920,10 +926,7 @@ def plot_barad_dur_plot(
             label="Flat segment"
         )[0]
 
-    legend_handles.append(line_out)
-    legend_labels.append(
-        line_out.get_label() if line_out else "Flat segment (missing)",
-    )
+    add_legend(line_out, "Flat segment")
 
     line_in = None
     for i in range(1, n_nonflats + 1):
@@ -935,19 +938,11 @@ def plot_barad_dur_plot(
             label="Non-flat segment",
         )[0]
 
-    legend_handles.append(line_in)
-    legend_labels.append(
-        line_in.get_label() if line_in else "Non-flat segment (missing)",
-    )
+    add_legend(line_in, "Non-flat segment")
 
-    if plot_final_phases:
-        non_flat_linear = (
-            phenotyper_object.get_curve_phases(
-                model.plate,
-                model.pos[0],
-                model.pos[1],
-            ) == 4
-        ).filled(False)
+    final_phases = phenotyper_object.get_curve_phases(plate, *pos) if plot_final_phases else None
+    if final_phases is not None:
+        non_flat_linear = np.ma.filled(final_phases == CurvePhases.Impulse.value, False)
 
         phases, n_phases = label(non_flat_linear)
         line_phases = None
@@ -963,11 +958,7 @@ def plot_barad_dur_plot(
                 label='Linear Phase(s)',
             )
 
-        legend_handles.append(line_phases)
-        legend_labels.append(
-            line_phases.get_label() if line_phases
-            else "Linear Phase(s) (missing)"
-        )
+        add_legend(line_phases, "Linear Phase(s)")
 
     tower_line = None
     if n_towers:
@@ -984,23 +975,19 @@ def plot_barad_dur_plot(
                 label='Tower(s)',
             )
 
-    legend_handles.append(tower_line)
-    legend_labels.append(
-        tower_line.get_label() if tower_line else "Tower(s) (missing)",
-    )
+    add_legend(tower_line, "Tower(s)")
 
     if plot_curve:
         tax = ax.twinx()
         line_curve = tax.plot(
             model.times,
             model.log2_curve,
-            'gray',
+            color='gray',
             lw=2,
             label='Growth curve',
         )[0]
         tax.set_ylabel("Population Size [Cells, log2]")
-        legend_handles.append(line_curve)
-        legend_labels.append(line_curve.get_label())
+        add_legend(line_curve, "Growth curve")
         tax.spines['top'].set_visible(False)
         tax.spines['left'].set_visible(False)
 
@@ -1015,18 +1002,17 @@ def plot_barad_dur_plot(
     return f
 
 
-@_validate_input
-@_setup_figure
 def plot_curve_and_derivatives(
-    phenotyper_object,
-    plate,
+    phenotyper_object: Phenotyper | str,
+    plate: int,
     pos: tuple[int, int],
     thresholds: ThresholdsDict = DEFAULT_THRESHOLDS,
     show_thresholds: bool = True,
-    ax=None,
-    f=None,
-    **kwargs,
-):
+    ax: Axes | None = None,
+    f: Figure | None = None,
+    *,
+    fill_alpha: float = 0.35,
+) -> Figure:
     """Plots a log2_curve and both its derivatives as calculated and
     smoothed by scanomatic during the phase sectioning.
 
@@ -1043,6 +1029,7 @@ def plot_curve_and_derivatives(
 
     """
 
+    phenotyper_object = _load_phenotyper(phenotyper_object)
     model = get_data_needed_for_segmentation(
         phenotyper_object,
         plate,
@@ -1053,29 +1040,33 @@ def plot_curve_and_derivatives(
         model,
         thresholds,
         show_thresholds,
+        f=f,
         ax=ax,
-        **kwargs,
+        fill_alpha=fill_alpha,
     )
 
 
-@_setup_figure
 def plot_curve_and_derivatives_from_model(
-    model,
+    model: SegmentationModel,
     thresholds: ThresholdsDict = DEFAULT_THRESHOLDS,
     show_thresholds: bool = False,
-    f=None,
-    ax=None,
+    f: Figure | None = None,
+    ax: Axes | None = None,
     fill_alpha: float = 0.35,
-):
+) -> Figure:
+    f, ax = _figure_and_axes(f, ax)
+
     thresholds_width = 1.5
 
     times = model.times
-    nan_arr = np.ones_like(model.d2yd2t) * np.nan
+    if (times is None or model.log2_curve is None or model.dydt is None or model.d2yd2t is None
+            or model.dydt_signs is None or model.d2yd2t_signs is None):
+        raise ValueError("Plotting derivatives requires times, the growth curve, both derivatives and their signs")
     for val, color in zip((-1, 0, 1), ('r', 'k', 'g')):
         filt = model.d2yd2t_signs != val
         ax.plot(
             times,
-            np.choose(filt, (model.d2yd2t, nan_arr)),
+            np.ma.masked_where(filt, model.d2yd2t),
             lw=2.5,
             color=color,
         )
@@ -1092,12 +1083,11 @@ def plot_curve_and_derivatives_from_model(
         ax.axhline(t1, linestyle='--', color='g', lw=thresholds_width)
 
     ax2 = ax.twinx()
-    nan_arr = np.ones_like(model.d2yd2t) * np.nan
     for val, color in zip((-1, 0, 1), ('r', 'k', 'g')):
         filt = model.dydt_signs != val
         ax2.plot(
             times,
-            np.choose(filt, (model.dydt, nan_arr)),
+            np.ma.masked_where(filt, model.dydt),
             lw=2.5,
             color=color
         )
@@ -1140,7 +1130,7 @@ def plot_curve_and_derivatives_from_model(
 def load_phenotype_results_into_plates(
     file_name: str,
     phenotype_header: str = 'Generation Time',
-):
+) -> np.ndarray:
 
     data = pd.read_csv(file_name, sep='\t')
     plates = np.array(
@@ -1167,15 +1157,15 @@ def load_phenotype_results_into_plates(
 
 
 def animate_plate_over_time(
-    save_target,
-    plate,
+    save_target: str | Path,
+    plate: np.ndarray,
     truncate_value_encoding: bool = False,
-    index=None,
-    fig=None,
-    ax=None,
+    index: int | None = None,
+    fig: Figure | None = None,
+    ax: Axes | None = None,
     fps: int = 3,
-    cmap=None,
-):
+    cmap: Colormap | None = None,
+) -> None:
 
     if index is None:
         index = 0
@@ -1196,13 +1186,10 @@ def animate_plate_over_time(
         vmin = masked_plate.min()
         vmax = masked_plate.max()
 
-    if ax is None:
-        if fig is None:
-            fig = plt.figure()
-        ax = fig.gca()
+    fig, ax = _figure_and_axes(fig, ax)
 
     @MovieWriter(save_target, fps=fps, fig=fig)
-    def _animation():
+    def _animation() -> Iterator[None]:
 
         im = ax.imshow(
             plate[..., 0],
@@ -1222,22 +1209,21 @@ def animate_plate_over_time(
     return _animation()
 
 
-@_setup_figure
 def plot_phases(
-    phenotypes,
-    plate,
+    phenotypes: Phenotyper | str,
+    plate: int,
     position: tuple[int, int],
     segment_alpha: float = 1,
-    f=None,
-    ax=None,
-    colors=None,
+    f: Figure | None = None,
+    ax: Axes | None = None,
+    colors: dict[CurvePhases | str, str] | None = None,
     save_target: Optional[str] = None,
-    loc="lower right",
+    loc: str = "lower right",
     plot_deriv: bool = False,
-):
+) -> Figure:
+    f, ax = _figure_and_axes(f, ax)
 
-    if not isinstance(phenotypes, Phenotyper):
-        phenotypes = Phenotyper.LoadFromState(phenotypes)
+    phenotypes = _load_phenotyper(phenotypes)
 
     model = get_data_needed_for_segmentation(
         phenotypes,
@@ -1269,20 +1255,21 @@ def plot_phases(
     return f
 
 
-@_setup_figure
 def plot_phases_from_model(
-    model,
-    ax=None,
-    f=None,
-    colors=None,
+    model: SegmentationModel,
+    ax: Axes | None = None,
+    f: Figure | None = None,
+    colors: dict[CurvePhases | str, str] | None = None,
     segment_alpha: float = 1,
-    loc="lower right",
+    loc: str = "lower right",
     plot_deriv: bool = False,
-):
+) -> Figure:
 
     times = model.times
     phases = model.phases
     log2_curve = model.log2_curve
+    if times is None or log2_curve is None or phases is None:
+        raise ValueError("Plotting phases requires times, the growth curve and phase assignments")
     return plot_phases_from_data(
         times,
         log2_curve,
@@ -1296,21 +1283,22 @@ def plot_phases_from_model(
     )
 
 
-@_setup_figure
 def plot_phases_from_data(
-    times,
-    log2_curve,
-    phases,
-    ax=None,
-    f=None,
-    colors=None,
+    times: np.ndarray,
+    log2_curve: np.ndarray,
+    phases: np.ndarray,
+    ax: Axes | None = None,
+    f: Figure | None = None,
+    colors: dict[CurvePhases | str, str] | None = None,
     segment_alpha: float = 1,
-    loc="lower right",
-    deriv=None,
-    plot_legend=True,
-    set_labels=True,
-    layout=True,
-):
+    loc: str = "lower right",
+    deriv: np.ndarray | None = None,
+    plot_legend: bool = True,
+    set_labels: bool = True,
+    layout: bool = True,
+) -> Figure:
+    f, ax = _figure_and_axes(f, ax)
+
     if colors is None:
         colors = PHASE_PLOTTING_COLORS
 
@@ -1349,7 +1337,7 @@ def plot_phases_from_data(
             assert (
                 delta % 2 == 0
             ), "The derivative to times offset is not multiple of 2"
-            delta /= 2
+            delta //= 2
             deriv_times = times[delta:-delta]
         else:
             deriv_times = times
@@ -1384,12 +1372,17 @@ def plot_phases_from_data(
 
 
 def plot_phase_segmentation_in_steps(
-    phenotyper,
-    plate,
+    phenotyper: Phenotyper,
+    plate: int,
     position: tuple[int, int],
     plot_deriv: bool = True,
-    **kwargs,
-):
+    *,
+    f: Figure | None = None,
+    colors: dict[CurvePhases | str, str] | None = None,
+    segment_alpha: float = 1,
+    loc: str = "lower right",
+    layout: bool = True,
+) -> Figure:
     steps, model = get_curve_classification_in_steps(
         phenotyper,
         plate,
@@ -1397,14 +1390,11 @@ def plot_phase_segmentation_in_steps(
     )
     plots = len(steps)
 
-    if 'colors' in kwargs:
-        colors = kwargs['colors']
-    else:
+    if model.times is None or model.log2_curve is None:
+        raise ValueError("Plotting segmentation steps requires times and the growth curve")
+    if colors is None:
         colors = PHASE_PLOTTING_COLORS
-
-    if 'f' in kwargs:
-        f = kwargs['f']
-        del kwargs['f']
+    if f is not None:
         f.clf()
     else:
         f = plt.figure(
@@ -1427,7 +1417,10 @@ def plot_phase_segmentation_in_steps(
             deriv=model.dydt if plot_deriv else None,
             plot_legend=False,
             set_labels=i == 0,
-            **kwargs,
+            colors=colors,
+            segment_alpha=segment_alpha,
+            loc=loc,
+            layout=layout,
         )
 
     ax = f.add_subplot(rows, cols, plots + 1)

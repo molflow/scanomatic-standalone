@@ -1,12 +1,14 @@
-import copy
 import json
 import os
 import re
 import time
 from enum import Enum
 from itertools import chain
+from logging import Logger
 from subprocess import PIPE, Popen
-from typing import Any, Optional, Sequence, cast
+from typing import Optional, Sequence
+
+from pydantic import TypeAdapter
 
 from scanomatic.io.logger import get_logger
 from scanomatic.io.paths import Paths
@@ -14,7 +16,7 @@ from scanomatic.io.paths import Paths
 _logger = get_logger("SANE module")
 
 
-def get_alive_scanners():
+def get_alive_scanners() -> list[tuple[str, str]]:
 
     p = Popen(
         ["scanimage", SCAN_FLAGS.ListScanners.value],
@@ -29,15 +31,15 @@ def get_alive_scanners():
     )
 
 
-def get_scanner_models():
+def get_scanner_models() -> list[str]:
     return [k for k in SETTINGS_REPOSITORY]
 
 
-def get_scanning_modes(scanner_model):
+def get_scanning_modes(scanner_model: str) -> list["SCAN_MODES"]:
     if scanner_model in SETTINGS_REPOSITORY:
         return [
             mode for mode in SCAN_MODES
-            if SCAN_MODES in SETTINGS_REPOSITORY[scanner_model]
+            if mode in SETTINGS_REPOSITORY[scanner_model]
         ]
     else:
         return []
@@ -78,7 +80,10 @@ class SCAN_FLAGS(Enum):
 """These are default settings that will be overwritten from file.
 They will be deprecated in a futre version.
 """
-SETTINGS_REPOSITORY: dict[str, dict] = {
+_ScannerSettings = dict[SCANNER_DATA | SCAN_MODES | str, object]
+_SCAN_OPTIONS = TypeAdapter(dict[SCAN_FLAGS, str])
+_SETTING_ALIASES = TypeAdapter(tuple[str, ...])
+SETTINGS_REPOSITORY: dict[str, _ScannerSettings] = {
     "EPSON V700": {
         SCANNER_DATA.WaitBeforeScan: 0,
         SCANNER_DATA.SANEBackend: 'epson2',
@@ -138,7 +143,7 @@ SETTINGS_REPOSITORY: dict[str, dict] = {
 }
 
 
-def jsonify_settings(settings=None, base=True):
+def jsonify_settings(settings: object = None, base: bool = True) -> object:
     if settings is None:
         settings = SETTINGS_REPOSITORY
 
@@ -170,42 +175,28 @@ def jsonify_settings(settings=None, base=True):
         return ret
 
 
-def load_json_settings_repo(text: str):
-    data = json.loads(text)
+_SETTINGS_FILE = TypeAdapter(dict[str, dict[str, object]])
+_OPTION_VALUES = TypeAdapter(dict[str, str])
+_SCANNER_KEYS = {
+    f"{setting.__class__.__name__}.{setting.name}": setting
+    for setting in (*SCANNER_DATA, *SCAN_MODES)
+}
+_FLAG_KEYS = {f"SCAN_FLAGS.{flag.name}": flag for flag in SCAN_FLAGS}
 
-    def parse_data(d):
 
-        if isinstance(d, dict):
-            ret = {}
-
-            for k, v in d.items():
-                try:
-                    k_type, k_value = k.split(".", 1)
-                except ValueError:
-                    pass
-                else:
-                    if k_type == 'SCANNER_DATA':
-                        k_type = SCANNER_DATA
-                    elif k_type == 'SCAN_MODES':
-                        k_type = SCAN_MODES
-                    elif k_type == 'SCAN_FLAGS':
-                        k_type = SCAN_FLAGS
-
-                    try:
-                        k = k_type[k_value]
-                    except KeyError:
-                        pass
-
-                if isinstance(v, dict):
-                    v = parse_data(v)
-
-                ret[k] = v
-
-            return ret
-
-        return d
-
-    return parse_data(data)
+def load_json_settings_repo(text: str) -> dict[str, _ScannerSettings]:
+    profiles = _SETTINGS_FILE.validate_json(text, strict=True)
+    repository = {}
+    for name, fields in profiles.items():
+        settings: _ScannerSettings = {}
+        for field, value in fields.items():
+            key = _SCANNER_KEYS.get(field, field)
+            if isinstance(key, SCAN_MODES):
+                options = _OPTION_VALUES.validate_python(value, strict=True)
+                value = {_FLAG_KEYS.get(flag, flag): arg for flag, arg in options.items()}
+            settings[key] = value
+        repository[name] = settings
+    return repository
 
 
 try:
@@ -239,7 +230,7 @@ class SaneBase:
     _SOURCE_PATTERN = re.compile(r'--source ([^\n[]+)')
 
     @staticmethod
-    def get_scan_program():
+    def get_scan_program() -> str:
         return SaneBase._PROGRAM
 
     @staticmethod
@@ -253,7 +244,7 @@ class SaneBase:
         stdout, _ = p.communicate()
         return stdout.strip()
 
-    def __init__(self, model, scan_mode):
+    def __init__(self, model: str | None, scan_mode: SCAN_MODES | str | None) -> None:
         self._logger = get_logger("SANE")
         self.next_file_name = None
         self._model = SaneBase._get_model(model, self._logger)
@@ -267,11 +258,11 @@ class SaneBase:
         self._scan_settings = self._get_copy_of_settings()
 
     @property
-    def model(self):
+    def model(self) -> str | None:
         return self._model
 
     @model.setter
-    def model(self, model_name):
+    def model(self, model_name: str | None) -> None:
 
         model = SaneBase._get_model(model_name, self._logger)
 
@@ -287,7 +278,9 @@ class SaneBase:
             self._logger.info("Updated scanner model to {0}".format(model))
 
     @classmethod
-    def _get_model(cls, model: str, logger) -> Optional[str]:
+    def _get_model(cls, model: str | None, logger: Logger) -> Optional[str]:
+        if model is None:
+            return None
         model = model.upper()
 
         if model not in SaneBase._SETTINGS_REPOSITORY:
@@ -295,7 +288,7 @@ class SaneBase:
             for m, settings in SaneBase._SETTINGS_REPOSITORY.items():
                 if any(
                     alias.upper() in model for alias in
-                    settings[SCANNER_DATA.Aliases]
+                    _SETTING_ALIASES.validate_python(settings.get(SCANNER_DATA.Aliases, ()))
                 ):
                     return m
 
@@ -309,7 +302,9 @@ class SaneBase:
         return model
 
     @classmethod
-    def _get_mode(cls, scan_mode, model, logger) -> Optional[SCAN_MODES]:
+    def _get_mode(
+        cls, scan_mode: SCAN_MODES | str | None, model: str | None, logger: Logger
+    ) -> Optional[SCAN_MODES]:
         if not model:
             return None
 
@@ -332,23 +327,19 @@ class SaneBase:
                 ),
             )
 
-        return scan_mode
+        return scan_mode if isinstance(scan_mode, SCAN_MODES) else None
 
-    def _verify_mode_source(self, device):
-        def _transparency_word(word):
+    def _verify_mode_source(self, device: str) -> bool:
+        def _transparency_word(word: str) -> bool:
             return any(
                 True for tpu in SaneBase._TRANSPARENCY_WORDS
                 if word.upper().startswith(tpu.upper())
             )
 
-        def _select_preferred(words):
-            default_word = SaneBase._SETTINGS_REPOSITORY[
-                cast(str, self._model)
-            ][
-                SCANNER_DATA.DefaultTransparencyWord
-            ]
+        def _select_preferred(words: Sequence[str]) -> str:
+            default_word = self._model_settings.get(SCANNER_DATA.DefaultTransparencyWord)
             if (
-                self._scan_settings
+                self._scan_settings and isinstance(default_word, str)
                 and default_word.upper() in (w.upper() for w in words)
             ):
                 return tuple(
@@ -370,7 +361,7 @@ class SaneBase:
         )
         stdout, _ = proc.communicate()
         try:
-            sources: Sequence = SaneBase._SOURCE_PATTERN.findall(
+            sources: Sequence[str] = SaneBase._SOURCE_PATTERN.findall(
                 stdout.decode(),
             )
             self._logger.info(
@@ -403,22 +394,23 @@ class SaneBase:
             )
             return False
 
-    def _update_mode_source(self) -> None:
+    @property
+    def _model_settings(self) -> _ScannerSettings:
+        return self._SETTINGS_REPOSITORY.get(self._model, {}) if self._model else {}
 
-        default_word = SaneBase._SETTINGS_REPOSITORY[cast(str, self._model)][
-            SCANNER_DATA.DefaultTransparencyWord
-        ]
+    def _update_mode_source(self) -> None:
+        default_word = self._model_settings.get(SCANNER_DATA.DefaultTransparencyWord)
         if (
             self._scan_mode is not None
             and self._scan_mode.is_tpu()
             and not self._verified_settings
+            and self._scan_settings is not None
         ):
-            self._scan_settings[SCAN_FLAGS.Source] = (
-                self._name_for_transparency_mode
-                if self._name_for_transparency_mode else default_word
-            )
+            source = self._name_for_transparency_mode or default_word
+            if isinstance(source, str):
+                self._scan_settings[SCAN_FLAGS.Source] = source
 
-    def _get_copy_of_settings(self):
+    def _get_copy_of_settings(self) -> dict[SCAN_FLAGS, str] | None:
 
         if (
             self._name_for_transparency_mode is None
@@ -428,23 +420,18 @@ class SaneBase:
                 "Will verify correct transparency setting for first scan",
             )
 
-        try:
-            return copy.deepcopy(
-                SaneBase._SETTINGS_REPOSITORY[
-                    cast(str, self._model)
-                ][
-                    self._scan_mode
-                ],
-            )
-        except KeyError:
-            self._logger.critical(
-                "Without know settings, no scanning possible",
-            )
-            return None
+        if self._scan_mode is not None and self._scan_mode in self._model_settings:
+            return _SCAN_OPTIONS.validate_python(self._model_settings[self._scan_mode], strict=True)
+        self._logger.critical("Without known settings, no scanning possible")
+        return None
 
-    def get_scan_instructions_as_tuple(self, prepend=None):
+    def get_scan_instructions_as_tuple(
+        self, prepend: dict[SCAN_FLAGS, str] | None = None
+    ) -> tuple[str, ...]:
 
-        def _dict_to_tuple(d, key_order=None):
+        def _dict_to_tuple(
+            d: dict[SCAN_FLAGS, str], key_order: Sequence[SCAN_FLAGS] | None = None
+        ) -> tuple[str, ...]:
 
             if key_order is None:
                 key_order = list(d.keys())
@@ -460,13 +447,15 @@ class SaneBase:
             prepend_settings = tuple()
 
         settings = _dict_to_tuple(
-            self._scan_settings,
+            self._scan_settings or {},
             key_order=SaneBase._SETTINGS_ORDER,
         )
 
         return prepend_settings + settings
 
-    def get_complete_scan_instructions_as_tuple(self, prepend=None):
+    def get_complete_scan_instructions_as_tuple(
+        self, prepend: dict[SCAN_FLAGS, str] | None = None
+    ) -> tuple[str, ...]:
 
         return (
             (SaneBase._PROGRAM,)
@@ -475,28 +464,28 @@ class SaneBase:
 
     def OpenScanner(
         self,
-        mainWindow=None,
-        ProductName=None,
-        UseCallback=False,
-    ):
+        mainWindow: object = None,
+        ProductName: str | None = None,
+        UseCallback: bool = False,
+    ) -> None:
         pass
 
-    def Terminate(self):
+    def Terminate(self) -> None:
         pass
 
     def AcquireNatively(
         self,
-        scanner=None,
-        filename=None,
-        **kwargs,
-    ):
+        scanner: str | None = None,
+        filename: str | None = None,
+        **kwargs: object,
+    ) -> bool:
         return self.AcquireByFile(scanner=None, filename=filename, **kwargs)
 
-    def _setup_settings(self, scanner, max_wait=10):
+    def _setup_settings(self, scanner: str | None, max_wait: int = 10) -> bool:
         start_time = time.time()
 
         while time.time() - start_time < max_wait:
-            success = self._verify_mode_source(scanner)
+            success = scanner is not None and self._verify_mode_source(scanner)
             if success:
                 self._update_mode_source()
                 self._verified_settings = True
@@ -509,7 +498,9 @@ class SaneBase:
 
         return False
 
-    def AcquireByFile(self, scanner=None, filename=None, **kwargs):
+    def AcquireByFile(
+        self, scanner: str | None = None, filename: str | None = None, **kwargs: object
+    ) -> bool:
 
         if self._scan_settings is None:
             self._logger.critical("Without settings no scan possible.")
@@ -539,7 +530,7 @@ class SaneBase:
                     with open(filename, 'wb') as im_fh:
                         if scanner:
                             preprend_settings: Optional[
-                                dict[SCAN_FLAGS, Any]
+                                dict[SCAN_FLAGS, str]
                             ] = {SCAN_FLAGS.Device: scanner}
                         else:
                             preprend_settings = None
@@ -553,18 +544,9 @@ class SaneBase:
                             ),
                         )
 
-                        if SaneBase._SETTINGS_REPOSITORY[
-                            cast(str, self._model)
-                        ][
-                            SCANNER_DATA.WaitBeforeScan
-                        ]:
-                            time.sleep(
-                                SaneBase._SETTINGS_REPOSITORY[
-                                    cast(str, self._model)
-                                ][
-                                    SCANNER_DATA.WaitBeforeScan
-                                ]
-                            )
+                        wait = self._model_settings.get(SCANNER_DATA.WaitBeforeScan)
+                        if isinstance(wait, (int, float)) and wait:
+                            time.sleep(wait)
                         elif attempts > 1:
                             time.sleep(1)
 

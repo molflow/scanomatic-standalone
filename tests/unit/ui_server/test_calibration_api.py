@@ -1,30 +1,35 @@
 import json
 import os
+from collections.abc import Iterator, Sequence
 from itertools import product
 from unittest import mock
+from unittest.mock import MagicMock
 
 import numpy as np
 import pytest
 from flask import Flask
+from flask.testing import FlaskClient
 from scipy.ndimage import center_of_mass
 from scipy.stats import norm
 
 from scanomatic.data_processing import calibration
-from scanomatic.io.ccc_data import parse_ccc
+from scanomatic.io.ccc_data import (
+    CalibrationEntry,
+    parse_calibration_entry,
+)
 from scanomatic.io.paths import Paths
-from scanomatic.models.analysis_model import COMPARTMENTS
 from scanomatic.ui_server import calibration_api
 from scanomatic.ui_server.calibration_api import (
     get_bounding_box_for_colony,
-    get_colony_detection
+    get_colony_detection,
 )
 
 
-def _fixture_load_ccc(rel_path):
+def _fixture_load_ccc(rel_path: str) -> CalibrationEntry:
     parent = os.path.dirname(__file__)
     with open(os.path.join(parent, rel_path), 'rb') as fh:
         data = json.load(fh)
-    _ccc = parse_ccc(data)
+    _ccc = parse_calibration_entry(data)
     if _ccc:
         calibration.__CCC[
             _ccc[calibration.CellCountCalibration.identifier]
@@ -34,7 +39,7 @@ def _fixture_load_ccc(rel_path):
 
 
 @pytest.fixture(scope='function')
-def edit_ccc():
+def edit_ccc() -> Iterator[CalibrationEntry]:
     _ccc = _fixture_load_ccc('data/test_good.ccc')
     _ccc[calibration.CellCountCalibration.polynomial] = None
     yield _ccc
@@ -42,14 +47,14 @@ def edit_ccc():
 
 
 @pytest.fixture(scope='function')
-def finalizable_ccc():
+def finalizable_ccc() -> Iterator[CalibrationEntry]:
     _ccc = _fixture_load_ccc('data/test_good.ccc')
     yield _ccc
     calibration.__CCC.pop(_ccc[calibration.CellCountCalibration.identifier])
 
 
 @pytest.fixture(scope='function')
-def active_ccc():
+def active_ccc() -> Iterator[CalibrationEntry]:
     _ccc = _fixture_load_ccc('data/test_good.ccc')
     _ccc[
         calibration.CellCountCalibration.status
@@ -59,7 +64,7 @@ def active_ccc():
 
 
 @pytest.fixture(scope='function')
-def deleted_ccc():
+def deleted_ccc() -> Iterator[CalibrationEntry]:
     _ccc = _fixture_load_ccc('data/test_good.ccc')
     _ccc[
         calibration.CellCountCalibration.status
@@ -69,7 +74,7 @@ def deleted_ccc():
 
 
 @pytest.fixture(scope="function")
-def test_app():
+def test_app() -> FlaskClient:
     app = Flask("Scan-o-Matic UI", template_folder=Paths().ui_templates)
     app.register_blueprint(calibration_api.blueprint)
     app.testing = True
@@ -82,11 +87,26 @@ def test_app():
     ((1, 2), (1, 2)),
     (('1', '2'), (1, 2)),
 ))
-def test_get_int_tuple(data, expected):
+def test_get_int_tuple(data: Sequence[int | str] | None, expected: tuple[int, ...] | None) -> None:
     assert calibration_api.get_int_tuple(data) == expected
 
 
-def test_get_bounding_box_for_colony():
+def test_image_metadata_response_only_exposes_known_image_fields(
+    test_app: FlaskClient, edit_ccc: CalibrationEntry
+) -> None:
+    image = edit_ccc[calibration.CellCountCalibration.images][0]
+    image["extension-field"] = "additional metadata"
+    identifier = edit_ccc[calibration.CellCountCalibration.identifier]
+    image_id = image[calibration.CCCImage.identifier]
+    response = test_app.get(f"/{identifier}/image/{image_id}/data/get")
+    assert response.status_code == 200
+    data = response.get_json()
+    assert isinstance(data, dict)
+    assert data["identifier"] == image_id
+    assert "plates" not in data and "extension-field" not in data
+
+
+def test_get_bounding_box_for_colony() -> None:
     # 3x3 colony grid
     grid = np.array(
         [
@@ -117,14 +137,14 @@ def test_get_bounding_box_for_colony():
             height,
         )
 
-        assert (box['center'] == grid[:, y, x]).all()
+        np.testing.assert_array_equal(box['center'], grid[:, y, x])
         assert box['yhigh'] - box['ylow'] == height + 1
         assert box['xhigh'] - box['xlow'] == width + 1
         assert box['xlow'] >= 0
         assert box['ylow'] >= 0
 
 
-def test_get_boundin_box_for_colony_if_grid_partially_outside():
+def test_get_boundin_box_for_colony_if_grid_partially_outside() -> None:
     """only important that never gets negative numbers for box"""
     grid = np.array(
         [
@@ -159,7 +179,9 @@ def test_get_boundin_box_for_colony_if_grid_partially_outside():
 class TestFinalizeEndpoint:
     route = "/{identifier}/finalize"
 
-    def test_token_not_valid(self, test_app, finalizable_ccc):
+    def test_token_not_valid(
+        self, test_app: FlaskClient, finalizable_ccc: CalibrationEntry
+    ) -> None:
         identifier = finalizable_ccc[
             calibration.CellCountCalibration.identifier
         ]
@@ -186,10 +208,10 @@ class TestFinalizeEndpoint:
     @pytest.mark.parametrize("method", ["get", "put", "delete"])
     def test_finalize_only_supports_post(
         self,
-        method,
-        test_app,
-        finalizable_ccc,
-    ):
+        method: str,
+        test_app: FlaskClient,
+        finalizable_ccc: CalibrationEntry,
+    ) -> None:
         identifier = finalizable_ccc[
             calibration.CellCountCalibration.identifier
         ]
@@ -207,7 +229,9 @@ class TestFinalizeEndpoint:
             response.status,
         )
 
-    def test_finalize_works_when_finished(self, test_app, finalizable_ccc):
+    def test_finalize_works_when_finished(
+        self, test_app: FlaskClient, finalizable_ccc: CalibrationEntry
+    ) -> None:
         identifier = finalizable_ccc[
             calibration.CellCountCalibration.identifier
         ]
@@ -229,7 +253,9 @@ class TestFinalizeEndpoint:
             response.status,
         )
 
-    def test_finalize_fails_when_unfinished(self, test_app, edit_ccc):
+    def test_finalize_fails_when_unfinished(
+        self, test_app: FlaskClient, edit_ccc: CalibrationEntry
+    ) -> None:
         identifier = edit_ccc[
             calibration.CellCountCalibration.identifier
         ]
@@ -251,7 +277,9 @@ class TestFinalizeEndpoint:
             response.status,
         )
 
-    def test_finalize_fails_when_activated(self, test_app, active_ccc):
+    def test_finalize_fails_when_activated(
+        self, test_app: FlaskClient, active_ccc: CalibrationEntry
+    ) -> None:
         identifier = active_ccc[
             calibration.CellCountCalibration.identifier
         ]
@@ -275,7 +303,9 @@ class TestFinalizeEndpoint:
             response.status,
         )
 
-    def test_finalize_fails_when_deleted(self, test_app, deleted_ccc):
+    def test_finalize_fails_when_deleted(
+        self, test_app: FlaskClient, deleted_ccc: CalibrationEntry
+    ) -> None:
         identifier = deleted_ccc[
             calibration.CellCountCalibration.identifier
         ]
@@ -301,7 +331,9 @@ class TestFinalizeEndpoint:
 class TestDeleteEndpoint:
     route = "/{identifier}/delete"
 
-    def test_token_not_valid(self, test_app, finalizable_ccc):
+    def test_token_not_valid(
+        self, test_app: FlaskClient, finalizable_ccc: CalibrationEntry
+    ) -> None:
         identifier = finalizable_ccc[
             calibration.CellCountCalibration.identifier]
         token = 'wrongPassword'
@@ -327,10 +359,10 @@ class TestDeleteEndpoint:
     @pytest.mark.parametrize("method", ["get", "put", "delete"])
     def test_delete_only_supports_post(
         self,
-        method,
-        test_app,
-        finalizable_ccc,
-    ):
+        method: str,
+        test_app: FlaskClient,
+        finalizable_ccc: CalibrationEntry,
+    ) -> None:
         identifier = finalizable_ccc[
             calibration.CellCountCalibration.identifier
         ]
@@ -348,7 +380,7 @@ class TestDeleteEndpoint:
             response.status,
         )
 
-    def test_delete_editable_ccc(self, test_app, edit_ccc):
+    def test_delete_editable_ccc(self, test_app: FlaskClient, edit_ccc: CalibrationEntry) -> None:
         identifier = edit_ccc[
             calibration.CellCountCalibration.identifier]
         token = 'password'
@@ -368,7 +400,7 @@ class TestDeleteEndpoint:
             response.status,
         )
 
-    def test_delete_deleted_ccc(self, test_app, deleted_ccc):
+    def test_delete_deleted_ccc(self, test_app: FlaskClient, deleted_ccc: CalibrationEntry) -> None:
         identifier = deleted_ccc[
             calibration.CellCountCalibration.identifier
         ]
@@ -385,7 +417,7 @@ class TestDeleteEndpoint:
             response.status,
         )
 
-    def test_delete_active_ccc(self, test_app, active_ccc):
+    def test_delete_active_ccc(self, test_app: FlaskClient, active_ccc: CalibrationEntry) -> None:
         identifier = active_ccc[
             calibration.CellCountCalibration.identifier
         ]
@@ -407,7 +439,7 @@ class TestCompressCalibration:
     url = "/ccc0/image/img0/plate/0/compress/colony/0/0"
 
     @pytest.fixture(autouse=True)
-    def get_image_json_from_ccc(self):
+    def get_image_json_from_ccc(self) -> Iterator[None]:
         with mock.patch(
             'scanomatic.ui_server.calibration_api.calibration.get_image_json_from_ccc',  # noqa: E501
             return_value={},
@@ -415,14 +447,14 @@ class TestCompressCalibration:
             yield
 
     @pytest.fixture
-    def set_colony_compressed_data(self):
+    def set_colony_compressed_data(self) -> Iterator[MagicMock]:
         with mock.patch(
             'scanomatic.ui_server.calibration_api.calibration.set_colony_compressed_data',  # noqa: E501
         ) as function:
             yield function
 
     @pytest.fixture
-    def params(self):
+    def params(self) -> dict[str, object]:
         return {
             "blob": [[0] * 20, [1] * 20],
             'background': [[1] * 20, [0] * 20],
@@ -430,7 +462,12 @@ class TestCompressCalibration:
             'access_token': 'XXX',
         }
 
-    def test_valid_params(self, test_app, set_colony_compressed_data, params):
+    def test_valid_params(
+        self,
+        test_app: FlaskClient,
+        set_colony_compressed_data: MagicMock,
+        params: dict[str, object],
+    ) -> None:
         response = test_app.post(self.url, data=json.dumps(params))
         assert response.status_code == 200
         args, kwargs = set_colony_compressed_data.call_args
@@ -448,10 +485,10 @@ class TestCompressCalibration:
 
     def test_missing_cell_count(
         self,
-        test_app,
-        set_colony_compressed_data,
-        params,
-    ):
+        test_app: FlaskClient,
+        set_colony_compressed_data: MagicMock,
+        params: dict[str, object],
+    ) -> None:
         del params['cell_count']
         response = test_app.post(self.url, data=json.dumps(params))
         assert response.status_code == 400
@@ -463,10 +500,10 @@ class TestCompressCalibration:
 
     def test_non_integer_cell_count(
         self,
-        test_app,
-        set_colony_compressed_data,
-        params,
-    ):
+        test_app: FlaskClient,
+        set_colony_compressed_data: MagicMock,
+        params: dict[str, object],
+    ) -> None:
         params['cell_count'] = 'abc'
         response = test_app.post(self.url, data=json.dumps(params))
         assert response.status_code == 400
@@ -478,10 +515,10 @@ class TestCompressCalibration:
 
     def test_negative_cell_count(
         self,
-        test_app,
-        set_colony_compressed_data,
-        params,
-    ):
+        test_app: FlaskClient,
+        set_colony_compressed_data: MagicMock,
+        params: dict[str, object],
+    ) -> None:
         params['cell_count'] = -1
         response = test_app.post(self.url, data=json.dumps(params))
         assert response.status_code == 400
@@ -505,13 +542,13 @@ class TestConstructCalibration:
     )
     def test_fails_with_bad_parameters(
         self,
-        test_app,
-        ccc_identifier,
-        power,
-        access_token,
-        expected_status,
-        finalizable_ccc
-    ):
+        test_app: FlaskClient,
+        ccc_identifier: str,
+        power: int,
+        access_token: str,
+        expected_status: int,
+        finalizable_ccc: CalibrationEntry,
+    ) -> None:
         # finalizable_ccc is needed for enpoint to have that ccc loaded
         response = test_app.post(
             self.url.format(ccc=ccc_identifier, power=power),
@@ -519,7 +556,24 @@ class TestConstructCalibration:
         )
         assert response.status_code == expected_status
 
-    def test_returns_a_polynomial(self, test_app, finalizable_ccc):
+    @pytest.mark.parametrize("outcome", (None, False))
+    def test_construction_failure_returns_bad_request(
+        self,
+        test_app: FlaskClient,
+        finalizable_ccc: CalibrationEntry,
+        outcome: bool | None,
+    ) -> None:
+        with mock.patch.object(calibration, "construct_polynomial", return_value=outcome):
+            response = test_app.post(
+                self.url.format(ccc="testgoodedit", power=5), json={"access_token": "password"}
+            )
+        assert response.status_code == 400
+        payload = response.get_json()
+        assert isinstance(payload, dict) and payload["reason"] == "Failed to save ccc."
+
+    def test_returns_a_polynomial(
+        self, test_app: FlaskClient, finalizable_ccc: CalibrationEntry
+    ) -> None:
         with mock.patch(
             'scanomatic.data_processing.calibration.save_ccc',
         ) as save_ccc:
@@ -552,7 +606,9 @@ class TestConstructCalibration:
                 )
             )
 
-    def test_returns_fail_reason(self, test_app, finalizable_ccc):
+    def test_returns_fail_reason(
+        self, test_app: FlaskClient, finalizable_ccc: CalibrationEntry
+    ) -> None:
         with mock.patch(
             'scanomatic.data_processing.calibration.construct_polynomial',
             return_value={
@@ -619,13 +675,15 @@ class TestConstructCalibration:
         {'ylow': 0, 'yhigh': 16, 'xlow': 5, 'xhigh': 16, 'center': (5, 10)},
     ),
 ))
-def test_bounding_box_for_colony(grid, x, y, w, h, expected):
+def test_bounding_box_for_colony(
+    grid: np.ndarray, x: int, y: int, w: int, h: int, expected: calibration_api.ColonyBounds
+) -> None:
     result = get_bounding_box_for_colony(grid, x, y, w, h)
     assert result == expected
 
 
 @pytest.fixture(scope='function')
-def colony_image():
+def colony_image() -> np.ndarray:
     im = np.ones((25, 25)) * 80
     cell_vector = norm.pdf(np.arange(-5, 6) / 2.)
     colony = np.multiply.outer(cell_vector, cell_vector) * 20
@@ -634,27 +692,28 @@ def colony_image():
 
 
 class TestGetColonyDetection:
-    def test_colony_is_darker(self, colony_image):
+    def test_colony_is_darker(self, colony_image: np.ndarray) -> None:
         grid_cell = get_colony_detection(colony_image)
-        blob = grid_cell.get_item(COMPARTMENTS.Blob).filter_array
-        background = grid_cell.get_item(COMPARTMENTS.Background).filter_array
+        blob = grid_cell.blob.filter_array
+        background = grid_cell.background.filter_array
+        assert grid_cell.source is not None
         assert (
             grid_cell.source[blob].mean() <
             grid_cell.source[background].mean()
         )
 
-    def test_blob_and_background_dont_overlap(self, colony_image):
+    def test_blob_and_background_dont_overlap(self, colony_image: np.ndarray) -> None:
         grid_cell = get_colony_detection(colony_image)
-        blob = grid_cell.get_item(COMPARTMENTS.Blob).filter_array
-        background = grid_cell.get_item(COMPARTMENTS.Background).filter_array
+        blob = grid_cell.blob.filter_array
+        background = grid_cell.background.filter_array
         assert (blob & background).sum() == 0
 
-    def test_blob_is_of_expected_size(self, colony_image):
+    def test_blob_is_of_expected_size(self, colony_image: np.ndarray) -> None:
         grid_cell = get_colony_detection(colony_image)
-        blob = grid_cell.get_item(COMPARTMENTS.Blob).filter_array
+        blob = grid_cell.blob.filter_array
         assert blob.sum() == pytest.approx(100, abs=10)
 
-    def test_blob_has_expected_center(self, colony_image):
+    def test_blob_has_expected_center(self, colony_image: np.ndarray) -> None:
         grid_cell = get_colony_detection(colony_image)
-        blob = grid_cell.get_item(COMPARTMENTS.Blob).filter_array
+        blob = grid_cell.blob.filter_array
         assert center_of_mass(blob) == pytest.approx((11, 10), abs=1)

@@ -5,7 +5,7 @@ import pytest
 from scanomatic.generics.maths import quantiles_stable, get_finite_data
 
 
-def test_quantiles_stable():
+def test_quantiles_stable() -> None:
     data = np.arange(100)
     assert quantiles_stable(data) == (25, 75)
 
@@ -23,5 +23,5 @@ def test_quantiles_stable():
 def test_get_finite_data(
     data: Union[np.ndarray, np.ma.MaskedArray],
     expect: np.ndarray,
-):
+) -> None:
     assert (get_finite_data(data) == expect).all()

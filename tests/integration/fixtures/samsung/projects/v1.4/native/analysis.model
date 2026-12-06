@@ -1,0 +1,19 @@
+[GENERAL]
+one_time_grayscale = False
+stop_at_image = -1
+chain = True
+image_data_output_item = Blob
+use_local_fixture = False
+image_data_output_measure = Sum
+one_time_positioning = True
+output_directory = analysis
+
+[GRIDDING]
+use_utso = True
+median_coefficient = 0.99
+manual_threshold = 0.05
+
+[XML]
+slim_compartment = Blob
+slim_measure = Sum
+make_short_tag_version = True

@@ -1,33 +1,34 @@
-from itertools import product
+from collections.abc import Iterable
+from typing import TypedDict
 
 import numpy as np
-from flask import Blueprint, current_app, jsonify, request, send_file
+from flask import Blueprint, Response, current_app, jsonify, request, send_file
+from pydantic import ValidationError
 
 from scanomatic.data_processing import calibration
 from scanomatic.data_processing.calibration import delete_ccc
 from scanomatic.image_analysis import first_pass_image
 from scanomatic.image_analysis.exceptions import GrayscaleError
 from scanomatic.image_analysis.grayscale import get_grayscale
+from scanomatic.image_analysis.grayscale_detection import detect_grayscale
 from scanomatic.image_analysis.grid_array import GridArray
 from scanomatic.image_analysis.grid_cell import GridCell
-from scanomatic.image_analysis.grayscale_detection import (
-    detect_grayscale
-)
 from scanomatic.io.fixtures import Fixtures
 from scanomatic.io.paths import Paths
-from scanomatic.models.analysis_model import COMPARTMENTS
 from scanomatic.models.factories.analysis_factories import AnalysisModelFactory
 from scanomatic.ui_server.json_safety import sanitize_json_numbers
 
 from .general import (
+    GridParameters,
     get_grayscale_is_valid,
+    grid_cell_corners,
     json_abort,
     serve_numpy_as_image,
-    valid_array_dimensions
+    valid_array_dimensions,
 )
 
 
-def get_int_tuple(data):
+def get_int_tuple(data: Iterable[int | str] | None) -> tuple[int, ...] | None:
 
     if data:
         return tuple(int(v) for v in data)
@@ -38,7 +39,7 @@ blueprint = Blueprint('calibration_api', __name__)
 
 
 @blueprint.route("/active", methods=['GET'])
-def get_active_calibrations():
+def get_active_calibrations() -> Response:
 
     cccs = [
         {
@@ -54,7 +55,7 @@ def get_active_calibrations():
 
 
 @blueprint.route("/under_construction", methods=['GET'])
-def get_under_construction_calibrations():
+def get_under_construction_calibrations() -> Response:
 
     try:
         identifiers, cccs = zip(
@@ -77,7 +78,7 @@ def get_under_construction_calibrations():
 
 
 @blueprint.route("/initiate_new", methods=['POST'])
-def initiate_new_ccc():
+def initiate_new_ccc() -> Response:
 
     data_object = request.get_json(silent=True, force=True)
     if not data_object:
@@ -85,6 +86,8 @@ def initiate_new_ccc():
 
     species = data_object.get("species")
     reference = data_object.get("reference")
+    if not isinstance(species, str) or not isinstance(reference, str):
+        return json_abort(400, reason="Species and reference are required")
     ccc = calibration.get_empty_ccc(species, reference)
     if ccc is None:
         return json_abort(
@@ -109,7 +112,7 @@ def initiate_new_ccc():
 
 
 @blueprint.route("/<ccc_identifier>/add_image", methods=['POST'])
-def upload_ccc_image(ccc_identifier):
+def upload_ccc_image(ccc_identifier: str) -> Response:
 
     data_object = request.get_json(silent=True, force=True)
     if not data_object:
@@ -136,7 +139,7 @@ def upload_ccc_image(ccc_identifier):
 
 
 @blueprint.route("/<ccc_identifier>/image_list", methods=['GET'])
-def list_ccc_images(ccc_identifier):
+def list_ccc_images(ccc_identifier: str) -> Response:
 
     image_list = calibration.get_image_identifiers_in_ccc(ccc_identifier)
     if image_list is False:
@@ -151,7 +154,7 @@ def list_ccc_images(ccc_identifier):
 @blueprint.route(
     "/<ccc_identifier>/image/<image_identifier>/get",
     methods=['GET'])
-def download_ccc_image(ccc_identifier, image_identifier):
+def download_ccc_image(ccc_identifier: str, image_identifier: str) -> Response:
 
     im_path = Paths().ccc_image_pattern.format(
         ccc_identifier, image_identifier)
@@ -161,7 +164,7 @@ def download_ccc_image(ccc_identifier, image_identifier):
 @blueprint.route(
     "/<ccc_identifier>/image/<image_identifier>/data/set",
     methods=['POST'])
-def set_ccc_image_data(ccc_identifier, image_identifier):
+def set_ccc_image_data(ccc_identifier: str, image_identifier: str) -> Response:
     """ Sets any of the allowed image data fields
 
     Most easy way to find out which these are is to look at
@@ -232,7 +235,7 @@ def set_ccc_image_data(ccc_identifier, image_identifier):
 @blueprint.route(
     "/<ccc_identifier>/image/<image_identifier>/data/get",
     methods=['GET'])
-def get_ccc_image_data(ccc_identifier, image_identifier):
+def get_ccc_image_data(ccc_identifier: str, image_identifier: str) -> Response:
 
     data = calibration.get_image_json_from_ccc(
         ccc_identifier, image_identifier)
@@ -243,15 +246,15 @@ def get_ccc_image_data(ccc_identifier, image_identifier):
         )
 
     return jsonify(**{
-            k.name: val for k, val in data.items()
-            if k is not calibration.CCCImage.plates
+        key.name: value for key, value in data.items()
+        if isinstance(key, calibration.CCCImage) and key is not calibration.CCCImage.plates
     })
 
 
 @blueprint.route(
     "/<ccc_identifier>/image/<image_identifier>/slice/set",
     methods=['POST'])
-def slice_ccc_image(ccc_identifier, image_identifier):
+def slice_ccc_image(ccc_identifier: str, image_identifier: str) -> Response:
 
     data_object = request.get_json(silent=True, force=True)
     if not data_object:
@@ -284,7 +287,7 @@ def slice_ccc_image(ccc_identifier, image_identifier):
 @blueprint.route(
     "/<ccc_identifier>/image/<image_identifier>/slice/get/<slice>",
     methods=['GET'])
-def get_ccc_image_slice(ccc_identifier, image_identifier, slice):
+def get_ccc_image_slice(ccc_identifier: str, image_identifier: str, slice: str) -> Response:
     """
 
     :param ccc_identifier:
@@ -296,8 +299,12 @@ def get_ccc_image_slice(ccc_identifier, image_identifier, slice):
         image = calibration.get_grayscale_slice(
             ccc_identifier, image_identifier)
     else:
+        try:
+            plate = int(slice)
+        except ValueError:
+            return json_abort(400, reason="Expected gs or a plate index")
         image = calibration.get_plate_slice(
-            ccc_identifier, image_identifier, slice, gs_transformed=False)
+            ccc_identifier, image_identifier, plate, gs_transformed=False)
 
     if image is None:
         return json_abort(
@@ -310,7 +317,7 @@ def get_ccc_image_slice(ccc_identifier, image_identifier, slice):
 @blueprint.route(
     "/<ccc_identifier>/image/<image_identifier>/grayscale/analyse",
     methods=['POST'])
-def analyse_ccc_image_grayscale(ccc_identifier, image_identifier):
+def analyse_ccc_image_grayscale(ccc_identifier: str, image_identifier: str) -> Response:
 
     data_object = request.get_json(silent=True, force=True)
     if not data_object:
@@ -320,14 +327,15 @@ def analyse_ccc_image_grayscale(ccc_identifier, image_identifier):
         ccc_identifier, image_identifier)
     image_data = calibration.get_image_json_from_ccc(
         ccc_identifier, image_identifier)
-    try:
-        gs_name = image_data[calibration.CCCImage.grayscale_name]
-    except TypeError:
+    if image_data is None:
         return json_abort(
             400,
             reason='Unknown image or CCC'
         )
 
+    gs_name = image_data[calibration.CCCImage.grayscale_name]
+    if gs_name is None or grayscale_image is None:
+        return json_abort(400, reason="Missing grayscale name or image slice")
     grayscale_config = get_grayscale(gs_name)
     try:
         values = detect_grayscale(
@@ -373,7 +381,7 @@ def analyse_ccc_image_grayscale(ccc_identifier, image_identifier):
 @blueprint.route(
     "/<ccc_identifier>/image/<image_identifier>/plate/<int:plate>/transform",
     methods=['POST'])
-def transform_ccc_image_plate(ccc_identifier, image_identifier, plate):
+def transform_ccc_image_plate(ccc_identifier: str, image_identifier: str, plate: int) -> Response:
 
     data_object = request.get_json(silent=True, force=True)
     if not data_object:
@@ -398,34 +406,7 @@ def transform_ccc_image_plate(ccc_identifier, image_identifier, plate):
 @blueprint.route(
     "/<ccc_identifier>/image/<image_identifier>/plate/<int:plate>/grid/set",
     methods=['POST'])
-def grid_ccc_image_plate(ccc_identifier, image_identifier, plate):
-
-    def get_xy1_xy2(grid_array):
-        outer, inner = grid_array.grid_shape
-
-        xy1 = [[[None] for col in range(inner)] for row in range(outer)]
-        xy2 = [[[None] for col in range(inner)] for row in range(outer)]
-        warn_once = False
-        for row, col in product(list(range(outer)), list(range(inner))):
-            grid_cell = grid_array[(row, col)]
-
-            try:
-                xy1[row][col] = grid_cell.xy1.tolist()
-                xy2[row][col] = grid_cell.xy2.tolist()
-            except AttributeError:
-                try:
-                    xy1[row][col] = grid_cell.xy1
-                    xy2[row][col] = grid_cell.xy2
-                except (TypeError, IndexError, ValueError):
-                    if not warn_once:
-                        warn_once = True
-                        current_app.logger.error(
-                            "Could not parse the xy corner data of grid " +
-                            "cells, example '{0}' '{1}'".format(
-                                grid_cell.xy1, grid_cell.xy2)
-                        )
-
-        return xy1, xy2
+def grid_ccc_image_plate(ccc_identifier: str, image_identifier: str, plate: int) -> Response:
 
     image_data = calibration.get_image_json_from_ccc(
         ccc_identifier, image_identifier)
@@ -447,16 +428,23 @@ def grid_ccc_image_plate(ccc_identifier, image_identifier, plate):
     if not data_object:
         data_object = request.values
 
-    pinning_format = get_int_tuple(data_object.get("pinning_format"))
-    correction = get_int_tuple(data_object.get('gridding_correction'))
+    try:
+        parameters = GridParameters.model_validate({
+            "pinning_format": data_object.get("pinning_format"),
+            "gridding_correction": data_object.get("gridding_correction") or None,
+        })
+    except ValidationError:
+        return json_abort(400, reason="Invalid pinning format or gridding correction")
 
     analysis_model = AnalysisModelFactory.create()
     analysis_model.output_directory = ""
     grid_array = GridArray(
-        (None, plate - 1), pinning_format, analysis_model)
+        (None, plate - 1), parameters.pinning_format, analysis_model)
 
-    if not grid_array.detect_grid(image, grid_correction=correction):
-        xy1, xy2 = get_xy1_xy2(grid_array)
+    if not grid_array.detect_grid(image, grid_correction=parameters.gridding_correction):
+        if not grid_array.has_grid:
+            return json_abort(400, reason="Grid detection failed")
+        xy1, xy2 = grid_cell_corners(grid_array)
 
         return json_abort(
             400,
@@ -467,7 +455,7 @@ def grid_ccc_image_plate(ccc_identifier, image_identifier, plate):
         )
 
     grid = grid_array.grid
-    xy1, xy2 = get_xy1_xy2(grid_array)
+    xy1, xy2 = grid_cell_corners(grid_array)
 
     grid_path = Paths().ccc_image_plate_grid_pattern.format(
         ccc_identifier, image_identifier, plate)
@@ -480,7 +468,7 @@ def grid_ccc_image_plate(ccc_identifier, image_identifier, plate):
 
     success = calibration.set_plate_grid_info(
         ccc_identifier, image_identifier, plate,
-        grid_shape=pinning_format,
+        grid_shape=parameters.pinning_format,
         grid_cell_size=grid_array.grid_cell_size,
         access_token=data_object.get("access_token"))
 
@@ -501,7 +489,17 @@ def grid_ccc_image_plate(ccc_identifier, image_identifier, plate):
     )
 
 
-def get_bounding_box_for_colony(grid, x, y, width, height):
+class ColonyBounds(TypedDict):
+    ylow: int
+    yhigh: int
+    xlow: int
+    xhigh: int
+    center: tuple[float, float]
+
+
+def get_bounding_box_for_colony(
+    grid: np.ndarray, x: int, y: int, width: float, height: float
+) -> ColonyBounds:
 
     px_y, px_x = grid[:, y, x]
     px_y = max(px_y, 0)
@@ -515,7 +513,7 @@ def get_bounding_box_for_colony(grid, x, y, width, height):
     }
 
 
-def get_colony_detection(colony_im):
+def get_colony_detection(colony_im: np.ndarray) -> GridCell:
 
     # first plate, upper left colony (just need something):
     identifier = ["unknown_image!", 0, [0, 0]]
@@ -534,7 +532,9 @@ def get_colony_detection(colony_im):
 @blueprint.route(
     "/<ccc_identifier>/image/<image_identifier>" +
     "/plate/<int:plate>/detect/colony/<int:x>/<int:y>", methods=["POST"])
-def detect_colony(ccc_identifier, image_identifier, plate, x, y):
+def detect_colony(
+    ccc_identifier: str, image_identifier: str, plate: int, x: int, y: int
+) -> Response:
 
     image = calibration.get_plate_slice(
         ccc_identifier, image_identifier, plate, True)
@@ -567,7 +567,10 @@ def detect_colony(ccc_identifier, image_identifier, plate, x, y):
         )
 
     plate_json = image_json[calibration.CCCImage.plates][plate]
-    h, w = plate_json[calibration.CCCPlate.grid_cell_size]
+    cell_size = plate_json[calibration.CCCPlate.grid_cell_size]
+    if cell_size is None or len(cell_size) != 2:
+        return json_abort(400, reason="Missing grid cell size")
+    h, w = cell_size
     box = get_bounding_box_for_colony(grid, x, y, w, h)
     colony_im = image[
         box['ylow']: box['yhigh'],
@@ -575,8 +578,10 @@ def detect_colony(ccc_identifier, image_identifier, plate, x, y):
     ]
 
     grid_cell = get_colony_detection(colony_im)
-    blob = grid_cell.get_item(COMPARTMENTS.Blob).filter_array
-    background = grid_cell.get_item(COMPARTMENTS.Background).filter_array
+    if grid_cell.source is None:
+        return json_abort(400, reason="Missing colony image")
+    blob = grid_cell.blob.filter_array
+    background = grid_cell.background.filter_array
     blob_exists = blob.any()
     blob_pixels = grid_cell.source[blob]
     background_exists = background.any()
@@ -600,7 +605,9 @@ def detect_colony(ccc_identifier, image_identifier, plate, x, y):
 @blueprint.route(
     "/<ccc_identifier>/image/<image_identifier>/" +
     "plate/<int:plate>/compress/colony/<int:x>/<int:y>", methods=["POST"])
-def compress_calibration(ccc_identifier, image_identifier, plate, x, y):
+def compress_calibration(
+    ccc_identifier: str, image_identifier: str, plate: int, x: int, y: int
+) -> Response:
     """Set compressed calibration entry
 
     Request Keys:
@@ -717,7 +724,7 @@ def compress_calibration(ccc_identifier, image_identifier, plate, x, y):
 
 
 @blueprint.route('/<ccc_identifier>/delete', methods=['POST'])
-def delete_non_deployed_calibration(ccc_identifier):
+def delete_non_deployed_calibration(ccc_identifier: str) -> Response:
 
     data_object = request.get_json(silent=True, force=True)
     if not data_object:
@@ -746,7 +753,7 @@ def delete_non_deployed_calibration(ccc_identifier):
 
 
 @blueprint.route('/<ccc_identifier>/construct/<int:power>', methods=['POST'])
-def construct_calibration(ccc_identifier, power):
+def construct_calibration(ccc_identifier: str, power: int) -> Response:
 
     data_object = request.get_json(silent=True, force=True)
     if not data_object:
@@ -767,21 +774,19 @@ def construct_calibration(ccc_identifier, power):
         access_token=data_object.get("access_token")
     )
 
+    if not response:
+        return json_abort(400, reason="Failed to save ccc.")
     response["colonies"] = calibration.get_all_colony_data(ccc_identifier)
 
     if response["validation"] == "OK":
         return jsonify(
             **response
         )
-    elif response is False:
-        return json_abort(
-            400,
-            reason="Failed to save ccc.")
 
     extra_info = ''
     if 'polynomial_coefficients' in response:
         extra_info = ' ({})'.format(
-            calibration.poly_as_text(response['polynomial_coefficients']))
+            calibration.poly_as_text(np.asarray(response['polynomial_coefficients'])))
     if 'correlation' in response:
         extra_info += ' correlation: {}'.format(response['correlation'])
 
@@ -795,7 +800,7 @@ def construct_calibration(ccc_identifier, power):
 
 
 @blueprint.route('/<ccc_identifier>/finalize', methods=['POST'])
-def finalize_calibration(ccc_identifier):
+def finalize_calibration(ccc_identifier: str) -> Response:
     data_object = request.get_json(silent=True, force=True)
     if not data_object:
         data_object = request.values

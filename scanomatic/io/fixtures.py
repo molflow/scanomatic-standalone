@@ -1,8 +1,8 @@
 import os
-from typing import Optional, cast
-from scanomatic.io.jsonizer import JSONSerializationError, dump, load_first
-from scanomatic.io.logger import get_logger
+from typing import Optional
 
+from scanomatic.io.jsonizer import JSONSerializationError, dump, load_first_model
+from scanomatic.io.logger import get_logger
 from scanomatic.models.factories.fixture_factories import FixtureFactory
 from scanomatic.models.fixture_models import FixtureModel
 
@@ -10,7 +10,7 @@ from .paths import Paths
 
 
 class FixtureSettings:
-    def __init__(self, name, dir_path=None, overwrite=False):
+    def __init__(self, name: str, dir_path: str | None = None, overwrite: bool = False) -> None:
         self._logger = get_logger("Fixture {0}".format(name))
         path_name = Paths().get_fixture_path(name, only_name=True)
         if dir_path:
@@ -22,12 +22,12 @@ class FixtureSettings:
             self._conf_path = Paths().get_fixture_path(name)
         self.model = self._load_model(name, overwrite)
 
-    def _load_model(self, name, overwrite=False) -> FixtureModel:
+    def _load_model(self, name: str, overwrite: bool = False) -> FixtureModel:
         if overwrite:
             return FixtureFactory.create(path=self._conf_path, name=name)
 
         try:
-            val = load_first(self._conf_path)
+            val = load_first_model(self._conf_path, FixtureModel)
         except JSONSerializationError:
             self._logger.error(
                 "Trying to load an outdated fixture at {0}, this won't work".format(  # noqa: E501
@@ -51,7 +51,7 @@ class FixtureSettings:
     def path(self) -> str:
         return self._conf_path
 
-    def update_path_to_local_copy(self, local_directory) -> None:
+    def update_path_to_local_copy(self, local_directory: str) -> None:
         self._conf_path = os.path.join(
             local_directory,
             Paths().experiment_local_fixturename,
@@ -91,19 +91,16 @@ class FixtureSettings:
 
 
 class Fixtures:
-    def __init__(self):
+    def __init__(self) -> None:
         self._fixtures: Optional[dict[str, FixtureSettings]] = None
         self.update()
 
-    def __getitem__(self, fixture: str) -> Optional[FixtureSettings]:
-        if fixture in self:
-            return cast(
-                dict[str, FixtureSettings],
-                self._fixtures,
-            )[fixture]
+    def __getitem__(self, fixture: str | None) -> Optional[FixtureSettings]:
+        if self._fixtures and fixture is not None:
+            return self._fixtures.get(fixture)
         return None
 
-    def __contains__(self, name: str) -> bool:
+    def __contains__(self, name: object) -> bool:
         return self._fixtures is not None and name in self._fixtures
 
     def update(self) -> None:
@@ -129,13 +126,12 @@ class Fixtures:
 
         return tuple(sorted(self._fixtures.keys()))
 
-    def fill_model(self, model) -> None:
+    def fill_model(self, model: dict[str, str | float]) -> None:
         fixture_name = model['fixture']
-        if fixture_name in self:
-            fixture = cast(
-                FixtureSettings,
-                self[fixture_name],
-            )
+        if not isinstance(fixture_name, str):
+            raise TypeError("Expected fixture name to be a string")
+        fixture = self[fixture_name]
+        if fixture is not None:
             model['im-original-scale'] = fixture.model.scale
             model['fixture-file'] = fixture.path
 
@@ -143,6 +139,6 @@ class Fixtures:
             model['im-original-scale'] = 1.0
             model['im-scale'] = 1.0
             model['fixture-file'] = Paths().get_fixture_path(
-                model['fixture'],
+                fixture_name,
                 only_name=True,
             )

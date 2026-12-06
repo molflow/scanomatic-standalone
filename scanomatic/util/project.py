@@ -2,7 +2,7 @@ import glob
 import os
 
 import scanomatic.io.paths as paths
-from scanomatic.io.jsonizer import dump, load_first
+from scanomatic.io.jsonizer import dump, load_first_model
 from scanomatic.io.logger import get_logger
 from scanomatic.models.scanning_model import ScanningModel
 from scanomatic.models.validators.validate import validate
@@ -12,12 +12,12 @@ _paths = paths.Paths()
 
 
 def rename_project(
-    new_name,
-    old_name=None,
-    update_folder_name=True,
-    update_image_names=True,
-    update_scan_instructions=True,
-):
+    new_name: str,
+    old_name: str | None = None,
+    update_folder_name: bool = True,
+    update_image_names: bool = True,
+    update_scan_instructions: bool = True,
+) -> None:
 
     if update_image_names:
         rename_project_images(new_name, old_name=old_name)
@@ -29,24 +29,24 @@ def rename_project(
         rename_project_folder(new_name)
 
 
-def _get_basepath(name):
+def _get_basepath(name: str) -> str:
 
     return os.path.dirname(os.path.abspath(name))
 
 
-def _ensure_only_basename(name):
+def _ensure_only_basename(name: str) -> str:
 
     return os.path.basename(os.path.abspath(name))
 
 
-def _ensure_valid_old_name(old_name):
+def _ensure_valid_old_name(old_name: str | None) -> str:
 
     if old_name is None:
         return os.path.basename(os.path.abspath("."))
     return old_name
 
 
-def rename_project_images(new_name, old_name=None):
+def rename_project_images(new_name: str, old_name: str | None = None) -> None:
 
     base_path = _get_basepath(new_name)
     new_name = _ensure_only_basename(new_name)
@@ -63,7 +63,7 @@ def rename_project_images(new_name, old_name=None):
         os.rename(image_path, destination)
 
 
-def rename_project_folder(new_name):
+def rename_project_folder(new_name: str) -> None:
 
     base_path = _get_basepath(new_name)
     destination = os.path.join(os.path.dirname(base_path), new_name)
@@ -76,7 +76,9 @@ def rename_project_folder(new_name):
     os.rename(base_path, destination)
 
 
-def rename_scan_instructions(new_name, old_name=None, **model_updates):
+def rename_scan_instructions(
+    new_name: str, old_name: str | None = None, **model_updates: object
+) -> None:
 
     base_path = _get_basepath(new_name)
     new_name = _ensure_only_basename(new_name)
@@ -98,7 +100,10 @@ def rename_scan_instructions(new_name, old_name=None, **model_updates):
             destination,
         ))
         os.rename(instructions, destination)
-        m: ScanningModel = load_first(destination)
+        m = load_first_model(destination, ScanningModel)
+        if m is None:
+            _logger.error(f"Cannot read scan instructions from {destination}")
+            continue
         m.project_name = new_name
         for key, value in model_updates.items():
             setattr(m, key, value)

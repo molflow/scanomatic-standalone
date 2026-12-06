@@ -1,7 +1,7 @@
+from collections.abc import Iterable, Sized
 from typing import Literal, Union
 
 from scanomatic.models.analysis_model import GridModel, GridModelFields
-
 
 ValidationResult = Union[Literal[True], GridModelFields]
 
@@ -25,12 +25,13 @@ def validate_manual_threshold(model: GridModel) -> ValidationResult:
 
 
 def validate_grid_offsets(model: GridModel) -> ValidationResult:
-    def _valid_correction(value) -> bool:
+    def _valid_correction(value: object) -> bool:
         return (
             value is None
             or value is False
             or (
-                len(value) == 2
+                isinstance(value, Iterable) and isinstance(value, Sized)
+                and len(value) == 2
                 and all(isinstance(offset, int) for offset in value)
             )
         )

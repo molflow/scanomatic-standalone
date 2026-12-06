@@ -22,7 +22,7 @@ class FeaturesModel(model.Model):
         email: str = "",
         extraction_data: FeatureExtractionData = FeatureExtractionData.Default,
         try_keep_qc: bool = False,
-    ):
+    ) -> None:
 
         self.analysis_directory: str = analysis_directory
         self.email: str = email

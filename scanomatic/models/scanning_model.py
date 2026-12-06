@@ -1,11 +1,14 @@
-from enum import Enum, auto
-from typing import Optional, Union
 from collections.abc import Sequence
+from enum import Enum, auto
+from threading import Thread
+from typing import Optional, Union
 
 import scanomatic
 import scanomatic.generics.model as model
 from scanomatic.generics.enums import MinorMajorStepEnum
+from scanomatic.models import PinningFormats
 from scanomatic.models.compile_project_model import CompileInstructionsModel
+from scanomatic.models.rpc_job_models import RPCjobModel
 
 
 class SCAN_CYCLE(MinorMajorStepEnum):
@@ -69,14 +72,14 @@ class ScanningAuxInfoModelFields(Enum):
 class ScanningAuxInfoModel(model.Model):
     def __init__(
         self,
-        stress_level=-1,
+        stress_level: int = -1,
         plate_storage: PLATE_STORAGE = PLATE_STORAGE.Unknown,
         plate_age: float = -1.0,
         pinning_project_start_delay: Union[int, float] = -1,
-        precultures=-1,
-        culture_freshness=-1,
+        precultures: int = -1,
+        culture_freshness: int = -1,
         culture_source: CULTURE_SOURCE = CULTURE_SOURCE.Unknown,
-    ):
+    ) -> None:
         self.stress_level = stress_level
         self.plate_storage: PLATE_STORAGE = plate_storage
         self.plate_age: float = plate_age
@@ -125,7 +128,7 @@ class ScanningModel(model.Model):
         start_time: float = 0.0,
         description: str = "",
         email: str = "",
-        pinning_formats: tuple[tuple[int, int], ...] = tuple(),
+        pinning_formats: PinningFormats = tuple(),
         fixture: str = "",
         scanner: int = 1,
         scanner_hardware: str = "EPSON V700",
@@ -137,8 +140,8 @@ class ScanningModel(model.Model):
         scanning_program: str = "",
         scanning_program_version: str = "",
         scanning_program_params: Sequence[str] = tuple(),
-        cell_count_calibration_id=None,
-    ):
+        cell_count_calibration_id: str | None = None,
+    ) -> None:
         self.number_of_scans: int = number_of_scans
         self.time_between_scans: float = time_between_scans
         self.project_name: str = project_name
@@ -149,7 +152,7 @@ class ScanningModel(model.Model):
             plate_descriptions
         )
         self.email: str = email
-        self.pinning_formats: tuple[tuple[int, int], ...] = pinning_formats
+        self.pinning_formats: PinningFormats = pinning_formats
         self.fixture: str = fixture
         self.scanner: int = scanner
         self.scanner_hardware: str = scanner_hardware
@@ -177,7 +180,7 @@ class PlateDescription(model.Model):
         name: str = '',
         index: int = -1,
         description: str = '',
-    ):
+    ) -> None:
         if name == '':
             name = "Plate {0}".format(index + 1)
         self.name: str = name
@@ -192,7 +195,7 @@ class ScannerOwnerModelFields(Enum):
 
 
 class ScannerOwnerModel(model.Model):
-    def __init__(self, id=None, pid: int = 0):
+    def __init__(self, id: str | None = None, pid: int = 0) -> None:
         self.id = id
         self.pid: int = pid
         super().__init__()
@@ -219,18 +222,18 @@ class ScannerModel(model.Model):
         self,
         socket: int = -1,
         scanner_name: str = "",
-        owner=None,
+        owner: ScannerOwnerModel | RPCjobModel | None = None,
         usb: str = "",
         model: str = '',
         power: bool = False,
-        last_on=-1,
-        last_off=-1,
-        expected_interval: float = 0.,
+        last_on: float = -1,
+        last_off: float = -1,
+        expected_interval: float = 0.0,
         email: str = "",
         warned: bool = False,
         claiming: bool = False,
         reported: bool = False,
-    ):
+    ) -> None:
         self.socket: int = socket
         self.scanner_name: str = scanner_name
         self.usb: str = usb
@@ -241,7 +244,7 @@ class ScannerModel(model.Model):
         self.expected_interval = expected_interval
         self.email: str = email
         self.warned: bool = warned
-        self.owner: Optional[ScannerOwnerModel] = owner
+        self.owner = owner
         self.claiming: bool = claiming
         self.reported: bool = reported
         super().__init__()
@@ -285,10 +288,10 @@ class ScanningModelEffectorData(model.Model):
         scanner_model: str = '',
         scanning_image_name: str = "",
         usb_port: str = "",
-        scanning_thread=None,
+        scanning_thread: Thread | None = None,
         scan_success: bool = False,
         compile_project_model: Optional[CompileInstructionsModel] = None,
-        known_file_size=0,
+        known_file_size: int = 0,
         warned_file_size: bool = False,
         warned_scanner_error: bool = False,
         warned_terminated: bool = False,
@@ -296,7 +299,7 @@ class ScanningModelEffectorData(model.Model):
         warned_discspace: bool = False,
         informed_close_to_end: bool = False,
         compilation_state: COMPILE_STATE = COMPILE_STATE.NotInitialized,
-    ):
+    ) -> None:
         self.current_cycle_step: SCAN_CYCLE = current_cycle_step
         self.current_step_start_time: float = current_step_start_time
         self.current_image: Optional[int] = current_image

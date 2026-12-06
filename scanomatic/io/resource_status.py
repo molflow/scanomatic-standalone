@@ -1,4 +1,3 @@
-from typing import cast
 
 import psutil
 
@@ -29,10 +28,7 @@ class Resource_Status:
         (Analysis_Queue.MIN_FREE_CPU_PERCENT).
         """
 
-        cur_cpus = cast(
-            list[float],
-            psutil.cpu_percent(percpu=True),
-        )
+        cur_cpus = psutil.cpu_percent(percpu=True)
 
         free_cpus = [
             cpu < Resource_Status._APP_CONFIG.hardware_resource_limits.cpu_single_free  # noqa: E501

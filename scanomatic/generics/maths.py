@@ -1,14 +1,22 @@
 from typing import Optional, Union
+
 import numpy as np
-from scipy.stats.mstats import mquantiles  # type: ignore
+from numpy.typing import DTypeLike
+from scipy.stats.mstats import mquantiles
 
 
-def iqr_mean(data: np.ndarray, *args, **kwargs) -> Optional[np.ndarray]:
+def iqr_mean(
+    data: np.ndarray,
+    axis: int | tuple[int, ...] | None = None,
+    dtype: DTypeLike | None = None,
+    out: np.ndarray | None = None,
+    keepdims: bool = False,
+) -> Optional[np.ndarray]:
     quantiles = mquantiles(data, prob=(0.25, 0.75))
     if quantiles.any():
-        val = np.ma.masked_outside(data, *quantiles).mean(*args, **kwargs)
+        val = np.ma.masked_outside(data, *quantiles).mean(axis, dtype, out, keepdims)
         if isinstance(val, np.ma.MaskedArray):
-            return val.filled(np.nan)
+            return np.ma.filled(val, np.nan)
         return val
     return None
 

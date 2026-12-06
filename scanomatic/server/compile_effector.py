@@ -1,18 +1,19 @@
 import os
 import time
-from typing import Any, Optional, cast
-from scanomatic.io.jsonizer import dump, dump_to_stream, loads
+from typing import Optional, TextIO
 
 import scanomatic.io.rpc_client as rpc_client
 from scanomatic.image_analysis import first_pass
+from scanomatic.image_analysis.first_pass_image import FixtureIssues
 from scanomatic.io.app_config import Config as AppConfig
 from scanomatic.io.fixtures import Fixtures, FixtureSettings
+from scanomatic.io.jsonizer import dump, dump_to_stream, loads_model
 from scanomatic.io.paths import Paths
 from scanomatic.models.compile_project_model import (
     COMPILE_ACTION,
     FIXTURE,
     CompileImageModel,
-    CompileInstructionsModel
+    CompileInstructionsModel,
 )
 from scanomatic.models.factories.analysis_factories import AnalysisModelFactory
 from scanomatic.models.rpc_job_models import JOB_TYPE, RPCjobModel
@@ -48,9 +49,11 @@ class CompileProjectEffector(proc_effector.ProcessEffector):
 
     TYPE = JOB_TYPE.Compile
 
-    def __init__(self, job: RPCjobModel):
+    def __init__(self, job: RPCjobModel) -> None:
 
-        self._compile_job: CompileInstructionsModel = job.content_model
+        if not isinstance(job.content_model, CompileInstructionsModel):
+            raise ValueError("A compile job requires compile instructions")
+        self._compile_job = job.content_model
         logging_target = (
             Paths().get_project_compile_log_path_from_compile_model(
                 self._compile_job,
@@ -66,7 +69,7 @@ class CompileProjectEffector(proc_effector.ProcessEffector):
         self._fixture_settings: Optional[FixtureSettings] = None
         self._compile_instructions_path: Optional[str] = None
         self._has_mailed_issues = False
-        self._allowed_calls['progress'] = self.progress
+        self._allowed_calls['progress'] = lambda: self.progress
 
     @property
     def progress(self) -> float:
@@ -74,21 +77,15 @@ class CompileProjectEffector(proc_effector.ProcessEffector):
             return self._image_to_analyse / len(self._compile_job.images)
         return 0
 
-    def setup(self, job):
+    def setup(self, job: str) -> None:
 
         self._logger.info("Setup called")
 
-        self._compile_job = cast(
-            CompileInstructionsModel,
-            cast(
-                RPCjobModel,
-                loads(job),
-            ).content_model,
-        )
+        content = loads_model(job, RPCjobModel).content_model
+        if not isinstance(content, CompileInstructionsModel):
+            raise TypeError("Compile jobs require compile instructions")
+        self._compile_job = content
         self._job.content_model = self._compile_job
-
-        if self._compile_job.images is None:
-            self._compile_job.images = tuple()
 
         self._logger.info("Doing setup")
         self._logger.info(f"Action {self._compile_job.compile_action}")
@@ -129,7 +126,7 @@ class CompileProjectEffector(proc_effector.ProcessEffector):
 
         self._start_time = time.time()
 
-    def _load_fixture(self):
+    def _load_fixture(self) -> None:
         if self._compile_job.fixture_type is FIXTURE.Global:
             self._fixture_settings = Fixtures()[self._compile_job.fixture_name]
             if (
@@ -154,7 +151,7 @@ class CompileProjectEffector(proc_effector.ProcessEffector):
                 dir_path=dir_path,
             )
 
-    def _tweak_path(self):
+    def _tweak_path(self) -> None:
         self._compile_job.path = (
             Paths().get_project_compile_path_from_compile_model(
                 self._compile_job
@@ -186,11 +183,11 @@ class CompileProjectEffector(proc_effector.ProcessEffector):
             self.enact_stop()
             raise StopIteration
 
-    def _analyse_image(self, compile_image_model: CompileImageModel):
+    def _analyse_image(self, compile_image_model: CompileImageModel) -> None:
         assert self._fixture_settings is not None
         try:
             with self._compile_output_filehandle as fh:
-                issues: dict[str, Any] = {}
+                issues: FixtureIssues = {}
                 try:
                     image_model = first_pass.analyse(
                         compile_image_model,
@@ -225,7 +222,7 @@ class CompileProjectEffector(proc_effector.ProcessEffector):
                 f"Could not write to project file {self._compile_job.path}",
             )
 
-    def _mail_issues(self, issues: dict[str, Any]):
+    def _mail_issues(self, issues: FixtureIssues) -> None:
         self._has_mailed_issues = True
         self._mail(
             "Scan-o-Matic: Problems compiling project '{path}'",
@@ -250,7 +247,7 @@ class CompileProjectEffector(proc_effector.ProcessEffector):
         )
 
     @property
-    def _compile_output_filehandle(self):
+    def _compile_output_filehandle(self) -> TextIO:
         fh_mode = 'r+'
         if (
             (

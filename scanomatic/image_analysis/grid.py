@@ -1,21 +1,21 @@
-from typing import Optional, Union
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
+from typing import Concatenate, Optional, Union
 
 import numpy as np
-from scipy import ndimage  # type: ignore
-from skimage import filters as ski_filter  # type: ignore
+from scipy import ndimage
+from skimage import filters as ski_filter
 
 from scanomatic.data_processing.convolution import FilterArray
 
 
 def get_adaptive_threshold(
-    im,
-    threshold_filter: Optional[Callable] = None,
+    im: np.ndarray,
+    threshold_filter: Callable[Concatenate[np.ndarray, ...], float] | None = None,
     segments: int = 60,
     sigma: Optional[float] = None,
-    *args,
-    **kwargs,
-):
+    *args: object,
+    **kwargs: object,
+) -> np.ndarray:
     """Gives a 2D surface of threshold based on smoothed local measures"""
 
     if threshold_filter is None:
@@ -53,7 +53,7 @@ def get_adaptive_threshold(
     return ndimage.gaussian_filter(segmented_image, sigma=sigma)
 
 
-def _get_sectioned_image(im):
+def _get_sectioned_image(im: np.ndarray) -> tuple[np.ndarray, int]:
     """Sections image in proximity regions for points of interests"""
 
     distance_image = ndimage.distance_transform_edt(im == 0)
@@ -67,7 +67,7 @@ def _get_sectioned_image(im):
     return labeled, labels
 
 
-def get_denoise_segments(im, **kwargs) -> FilterArray:
+def get_denoise_segments(im: np.ndarray, **kwargs: object) -> FilterArray:
     """Filters out small segments"""
     erode_im = ndimage.binary_erosion(im, **kwargs)
     reconstruct_im = ndimage.binary_propagation(erode_im, mask=im)
@@ -81,9 +81,9 @@ def get_denoise_segments(im, **kwargs) -> FilterArray:
 
 
 def get_segments_by_size(
-    im,
+    im: np.ndarray,
     min_size: int,
-    max_size: int = -1,
+    max_size: float = -1,
     inplace: bool = True,
 ) -> Optional[FilterArray]:
     """Filters segments by allowed size range"""
@@ -108,8 +108,8 @@ def get_segments_by_size(
 
 
 def get_segments_by_shape(
-    im,
-    max_shape: tuple[int, int],
+    im: np.ndarray,
+    max_shape: tuple[float, float],
     check_roundness: bool = True,
     inplace: bool = True,
 ) -> Optional[FilterArray]:
@@ -159,7 +159,7 @@ _DEVIATION_FROM_CIRCLE_TOLERANCE = 0.1
 _INSET_CIRCLE_IN_SQUARE_FACTOR = np.pi / 4.0
 
 
-def is_almost_round(feature_slice: np.ndarray, blob) -> bool:
+def is_almost_round(feature_slice: np.ndarray, blob: np.ndarray) -> bool:
     global _DEVIATION_FROM_CIRCLE_TOLERANCE
     global _INSET_CIRCLE_IN_SQUARE_FACTOR
     return (
@@ -175,12 +175,13 @@ def get_grid_parameters(
     x_data: np.ndarray,
     y_data: np.ndarray,
     grid_shape: tuple[int, int],
-    spacings: tuple[int, int] = (54, 54),
-) -> tuple[tuple[int, int], tuple[int, int]]:
+    spacings: tuple[float, float] = (54, 54),
+) -> tuple[tuple[int, int], tuple[float, float]] | tuple[None, None]:
     data = (x_data, y_data)
-    new_spacings = get_grid_spacings(x_data, y_data, *spacings)
-    if None in new_spacings:
+    dx, dy = get_grid_spacings(x_data, y_data, *spacings)
+    if dx is None or dy is None:
         return None, None
+    new_spacings = (dx, dy)
     centers = get_centre_candidates(grid_shape, new_spacings)
     votes = get_votes(data, centers)
     weights = get_weights(votes, data, 1.0)
@@ -191,11 +192,13 @@ def get_grid_parameters(
         heatmap.argmax(),
         heatmap.shape,
     )
-    new_center = (_center_dim1, _center_dim2)
+    new_center = (int(_center_dim1), int(_center_dim2))
     return new_center, new_spacings
 
 
-def get_weights(votes, data, width: float = 1.0) -> np.ndarray:
+def get_weights(
+    votes: tuple[np.ndarray, np.ndarray], data: tuple[np.ndarray, np.ndarray], width: float = 1.0
+) -> np.ndarray:
     """
     Get weights for votes. If width > 0, a Gaussian weight is assigend based
     on the distance of the vote to the mean of the data. The width of the
@@ -224,7 +227,9 @@ def get_weights(votes, data, width: float = 1.0) -> np.ndarray:
     return weights
 
 
-def get_votes(data, centers):
+def get_votes(
+    data: tuple[np.ndarray, np.ndarray], centers: tuple[np.ndarray, np.ndarray]
+) -> tuple[np.ndarray, np.ndarray]:
     """
     Get votes from all data points.
     """
@@ -235,7 +240,12 @@ def get_votes(data, centers):
     return x_votes.ravel(), y_votes.ravel()
 
 
-def get_heatmap(data, votes, weights, sigma: float) -> np.ndarray:
+def get_heatmap(
+    data: tuple[np.ndarray, np.ndarray],
+    votes: tuple[np.ndarray, np.ndarray],
+    weights: np.ndarray,
+    sigma: float,
+) -> np.ndarray:
     """
     Get smoothed histogram.
 
@@ -266,11 +276,11 @@ def get_heatmap(data, votes, weights, sigma: float) -> np.ndarray:
     unique_votes = np.unique(flat_votes_xy)
     unique_votes.sort()
 
-    def get_between_votes_bins(votes):
+    def get_between_votes_bins(votes: np.ndarray) -> np.ndarray:
         index_bin_offset = 0.5
         return get_appended_vote_bins(votes) + index_bin_offset
 
-    def get_appended_vote_bins(votes):
+    def get_appended_vote_bins(votes: np.ndarray) -> np.ndarray:
         first_bin_edge = -1
         return np.hstack(((first_bin_edge,), votes))
 
@@ -293,8 +303,8 @@ def get_heatmap(data, votes, weights, sigma: float) -> np.ndarray:
 
 def get_centre_candidates(
     grid_size: tuple[int, int],
-    spacings: tuple[int, int],
-):
+    spacings: tuple[float, float],
+) -> tuple[np.ndarray, np.ndarray]:
     """
     Get coordinates of all possible grid centres without offset.
     """
@@ -314,18 +324,18 @@ def get_grid_spacings(
     expected_dx: float,
     expected_dy: float,
     leeway: float = 0.1,
-):
+) -> tuple[float | None, float | None]:
     # TODO: Remove expected values and use fourier transform to get the
     # rough frequency
 
-    def get_delta(data: np.ndarray, expected_delta: float):
+    def get_delta(data: np.ndarray, expected_delta: float) -> float | None:
         deltas = np.abs(np.subtract.outer(data, data))
         filt = np.logical_and(
             deltas > expected_delta * (1 - leeway),
             deltas < expected_delta * (1 + leeway))
 
         if filt.any():
-            return deltas[filt].mean()
+            return float(deltas[filt].mean())
         return None
 
     return get_delta(x_data, expected_dx), get_delta(y_data, expected_dy)
@@ -360,7 +370,7 @@ def replace_ideal_with_observed(
                 section[0, d1, d2] = x_data[best_fit_indices[i]]
                 section[1, d1, d2] = y_data[best_fit_indices[i]]
 
-    def _push_ideal(array_view, current_ring) -> None:
+    def _push_ideal(array_view: np.ndarray, current_ring: int) -> None:
 
         if (rings[0] - current_ring - 1) >= 0:
             distance_dim1_lower = (
@@ -431,13 +441,13 @@ def replace_ideal_with_observed(
 
 
 def build_grid_from_center(
-    x_data: np.ndarray,
-    y_data: np.ndarray,
-    center: np.ndarray,
+    x_data: np.ndarray | None,
+    y_data: np.ndarray | None,
+    center: tuple[float, float] | np.ndarray,
     dx: float,
     dy: float,
     grid_shape: tuple[int, int],
-    max_sq_dist=105,
+    max_sq_dist: int = 105,
 ) -> np.ndarray:
     grid0 = (
         (
@@ -446,8 +456,7 @@ def build_grid_from_center(
         ) + 0.5
     ) * np.array((dx, dy)).reshape((2, 1, 1))
 
-    center = np.array(center)
-    grid = grid0 + center.reshape((2, 1, 1))
+    grid = grid0 + np.asarray(center).reshape((2, 1, 1))
 
     if x_data is not None and y_data is not None:
         return replace_ideal_with_observed(grid, x_data, y_data, max_sq_dist)
@@ -455,7 +464,9 @@ def build_grid_from_center(
         return grid
 
 
-def get_validated_grid(im, grid, delta_dim1, delta_dim2, adjusted_values):
+def get_validated_grid(
+    im: np.ndarray, grid: np.ndarray, delta_dim1: float, delta_dim2: float, adjusted_values: bool
+) -> tuple[np.ndarray, bool, bool]:
     """Check so grid coordinates actually fall inside image"""
 
     if grid.shape[0] == 2:
@@ -489,12 +500,12 @@ def get_validated_grid(im, grid, delta_dim1, delta_dim2, adjusted_values):
 
 def get_valid_parameters(
     center: Union[tuple[float, float], np.ndarray],
-    spacing: Union[tuple[int, int], np.ndarray],
+    spacing: Union[tuple[float, float], np.ndarray],
     expected_center: Union[tuple[float, float], np.ndarray],
-    expected_spacing: Union[tuple[int, int], np.ndarray],
+    expected_spacing: Union[tuple[float, float], np.ndarray],
     sigma_spacing: float = 0.55,
     t: float = 0.95,
-) -> tuple[tuple[float, float], tuple[int, int], FilterArray]:
+) -> tuple[tuple[float, float], tuple[float, float], bool]:
 
     """This function validates observed spacing and center and uses
     expected values when deemed unrealistic.
@@ -545,25 +556,31 @@ def get_valid_parameters(
     print(
         '*** Returning center {0} and spacing {1}'.format(center, spacing),
     )
-    return tuple(center), tuple(spacing), values_adjusted
+    return (center[0], center[1]), (spacing[0], spacing[1]), bool(values_adjusted)
 
 
 def get_grid(
-    im,
-    expected_spacing: tuple[int, int] = (105, 105),
+    im: np.ndarray,
+    expected_spacing: tuple[float, float] | None = (105, 105),
     grid_shape: tuple[int, int] = (16, 24),
     x_data: Optional[np.ndarray] = None,
     y_data: Optional[np.ndarray] = None,
     expected_center: tuple[float, float] = (100, 100),
     dev_reduce_grid_data_fraction: Optional[float] = None,
     validate_parameters: bool = False,
-    grid_correction: Optional[tuple[int, int]] = None,
-):
+    grid_correction: Sequence[int] | None = None,
+) -> tuple[
+    np.ndarray | None,
+    np.ndarray | None,
+    np.ndarray | None,
+    tuple[float, float] | None,
+    tuple[float, float] | None,
+    bool,
+]:
     """Detects grid candidates and constructs a grid"""
 
     adjusted_values = True
     center = expected_center
-    spacings = expected_spacing
 
     adaptive_threshold = get_adaptive_threshold(
         im,
@@ -576,7 +593,8 @@ def get_grid(
     del adaptive_threshold
 
     if expected_spacing is None:
-        expected_spacing = tuple(a / b for a, b in zip(im.shape, grid_shape))
+        expected_spacing = (im.shape[0] / grid_shape[0], im.shape[1] / grid_shape[1])
+    spacings = expected_spacing
 
     get_segments_by_size(
         im_filtered,
@@ -599,14 +617,14 @@ def get_grid(
 
     del labeled
 
-    if dev_reduce_grid_data_fraction is not None:
+    if dev_reduce_grid_data_fraction is not None and x_data is not None and y_data is not None:
         filter_grid_data = (
             np.random.random(x_data.shape) < dev_reduce_grid_data_fraction
         )
         x_data = x_data[filter_grid_data]
         y_data = y_data[filter_grid_data]
 
-    if adjusted_values is False:
+    if not adjusted_values and x_data is not None and y_data is not None:
 
         center, spacings = get_grid_parameters(
             x_data,
@@ -619,12 +637,9 @@ def get_grid(
             return None, x_data, y_data, center, spacings, adjusted_values
 
         if grid_correction is not None:
-            center = tuple(
-                a + b for a, b in
-                zip(
-                    center,
-                    [i * j for i, j in zip(grid_correction, spacings)],
-                )
+            center = (
+                center[0] + grid_correction[0] * spacings[0],
+                center[1] + grid_correction[1] * spacings[1],
             )
             adjusted_values = True
 

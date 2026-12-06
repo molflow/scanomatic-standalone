@@ -1,19 +1,19 @@
 import math
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from enum import Enum
-from typing import Any
 
 from flask.json import JSONEncoder
 
 
-def sanitize_json_numbers(value: Any) -> Any:
+def sanitize_json_numbers(value: object) -> object:
     if value is None:
         return None
 
-    if hasattr(value, "item") and callable(getattr(value, "item")):
+    item = getattr(value, "item", None)
+    if callable(item):
         # Unwrap numpy scalar types to native Python values.
         try:
-            return sanitize_json_numbers(value.item())
+            return sanitize_json_numbers(item())
         except Exception:
             pass
 
@@ -25,8 +25,9 @@ def sanitize_json_numbers(value: Any) -> Any:
     if isinstance(value, Enum):
         return value.name
 
-    if hasattr(value, "tolist") and callable(getattr(value, "tolist")):
-        return sanitize_json_numbers(value.tolist())
+    to_list = getattr(value, "tolist", None)
+    if callable(to_list):
+        return sanitize_json_numbers(to_list())
 
     if isinstance(value, Mapping):
         return {
@@ -41,8 +42,8 @@ def sanitize_json_numbers(value: Any) -> Any:
 
 
 class SafeJSONEncoder(JSONEncoder):
-    def encode(self, o: Any) -> str:
+    def encode(self, o: object) -> str:
         return super().encode(sanitize_json_numbers(o))
 
-    def iterencode(self, o: Any, _one_shot: bool = False):
+    def iterencode(self, o: object, _one_shot: bool = False) -> Iterator[str]:
         return super().iterencode(sanitize_json_numbers(o), _one_shot)

@@ -1,9 +1,9 @@
 import logging
 import re
-from os import makedirs, getenv
+from collections.abc import Collection, Sequence
+from os import getenv, makedirs
 from pathlib import Path
-from typing import Optional
-from collections.abc import Sequence
+from typing import Optional, TypedDict
 
 _FORMAT = '%(asctime)s -- %(levelname)s\t**%(name)s** %(message)s'
 _DATEFMT = '%Y-%m-%d %H:%M:%S'
@@ -42,7 +42,18 @@ def get_logger(name: str, file_path: Optional[str] = None) -> logging.Logger:
     return logger
 
 
-def parse_log_file(path, seek=0, max_records=-1, filter_status=None):
+class ParsedLog(TypedDict):
+    file: str
+    start_position: int
+    end_position: int
+    end_of_file: bool
+    records: list[dict[str, str]]
+    garbage: list[str]
+
+
+def parse_log_file(
+    path: str, seek: int = 0, max_records: int = -1, filter_status: Collection[str] | None = None
+) -> ParsedLog:
     with open(path, 'r') as fh:
 
         if seek:

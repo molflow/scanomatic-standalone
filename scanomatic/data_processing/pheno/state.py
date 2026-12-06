@@ -1,21 +1,24 @@
 from collections import deque
+from collections.abc import Iterator, Sequence
 from dataclasses import dataclass, field
-from typing import Any, Optional, Union
+from typing import Annotated, Literal, Optional, cast, overload
 
 import numpy as np
 import numpy.typing as npt
+from pydantic import BeforeValidator
 
 from scanomatic.data_processing.growth_phenotypes import Phenotypes
 from scanomatic.data_processing.norm import (
     NormState,
+    OffsetMask,
     Offsets,
-    get_reference_positions
+    get_reference_positions,
 )
-from scanomatic.data_processing.phases.analysis import CurvePhasePhenotypes
 from scanomatic.data_processing.phases.features import CurvePhaseMetaPhenotypes
 from scanomatic.data_processing.phenotypes import (
+    Phenotype,
     PhenotypeDataType,
-    infer_phenotype_from_name
+    infer_phenotype_from_name,
 )
 from scanomatic.generics.phenotype_filter import Filter, FilterArray
 from scanomatic.io.logger import get_logger
@@ -23,10 +26,28 @@ from scanomatic.io.meta_data import MetaData2
 
 _logger = get_logger("Phenotyper State")
 
-PlateByPhenotypeArrays = npt.NDArray[Optional[dict[Phenotypes, npt.NDArray]]]
-PlateByCurveMetaPhenotypeArrays = npt.NDArray[
-    Optional[dict[CurvePhaseMetaPhenotypes, npt.NDArray]]
-]
+# Saved projects use a NumPy object array with one phenotype dictionary per plate.
+PlateByPhenotypeArrays = npt.NDArray[np.object_]
+PlatePhenotypes = dict[Phenotype, np.ndarray]
+# Older QC histories may contain NumPy integer coordinates from array indexing.
+_SavedIndex = Annotated[int, BeforeValidator(lambda x: int(x) if isinstance(x, np.integer) else x)]
+PositionAxis = _SavedIndex | Sequence[_SavedIndex] | np.ndarray
+UndoAction = tuple[tuple[PositionAxis, ...], Phenotype | None, int | np.integer | np.ndarray]
+
+
+def _plate_mapping(value: object) -> PlatePhenotypes | None:
+    """Expose the dictionary inside a plate's NumPy object-array slot by reference."""
+    if value is None:
+        return None
+    if not isinstance(value, dict):
+        raise ValueError("Expected a phenotype dictionary per plate")
+    # NumPy records only dtype=object. The extraction and legacy conversion
+    # paths store enum-keyed arrays, and QC edits mutate that same dictionary.
+    return cast(PlatePhenotypes, value)
+
+
+def _plate_mappings(plates: PlateByPhenotypeArrays) -> Iterator[PlatePhenotypes | None]:
+    return (_plate_mapping(value) for value in plates)
 
 
 DEFAULT_NO_GROWTH_THRESHOLD = 0.6
@@ -44,7 +65,11 @@ class PhenotyperSettings:
     no_growth_monotonicity_threshold: float = DEFAULT_NO_GROWTH_THRESHOLD
     no_growth_pop_doublings_threshold: float = DEFAULT_DOUBLING_THRESHOLD
 
-    def __post_init__(self):
+    @property
+    def inclusion(self) -> PhenotypeDataType:
+        return self.phenotypes_inclusion or PhenotypeDataType.Trusted
+
+    def __post_init__(self) -> None:
         assert (
             self.median_kernel_size % 2 == 1
         ), "Median kernel size must be odd"
@@ -52,7 +77,7 @@ class PhenotyperSettings:
 
 @dataclass
 class PhenotyperState:
-    phenotypes: Optional[np.ndarray]
+    phenotypes: Optional[PlateByPhenotypeArrays]
     raw_growth_data: np.ndarray
 
     normalized_phenotypes: Optional[PlateByPhenotypeArrays] = field(
@@ -62,28 +87,28 @@ class PhenotyperState:
     phenotype_filter: Optional[PlateByPhenotypeArrays] = field(
         default=None,
     )
-    phenotype_filter_undo: Optional[tuple[deque, ...]] = field(default=None)
-    reference_surface_positions: list[Offsets] = field(default_factory=list)
+    phenotype_filter_undo: Optional[tuple[deque[UndoAction], ...]] = field(default=None)
+    reference_surface_positions: object = field(default_factory=list)
     smooth_growth_data: Optional[np.ndarray] = field(default=None)
     times_data: Optional[np.ndarray] = field(default=None)
-    vector_meta_phenotypes: Optional[CurvePhaseMetaPhenotypes] = field(
+    vector_meta_phenotypes: Optional[PlateByPhenotypeArrays] = field(
         default=None,
     )
-    vector_phenotypes: Optional[np.ndarray] = field(default=None)
+    vector_phenotypes: Optional[PlateByPhenotypeArrays] = field(default=None)
 
-    def __post_init__(self):
-        if len(self.reference_surface_positions) != len(self.raw_growth_data):
+    def __post_init__(self) -> None:
+        if len(self._stored_offsets()) != len(self.raw_growth_data):
             self.reference_surface_positions = [
                 Offsets.LowerRight() for _ in self.enumerate_plates
             ]
 
     @property
-    def enumerate_plates(self):
+    def enumerate_plates(self) -> Iterator[int]:
         for i in range(len(self.raw_growth_data)):
             yield i
 
     @property
-    def plate_shapes(self):
+    def plate_shapes(self) -> Iterator[tuple[int, int] | None]:
         for plate in self.raw_growth_data:
             if plate is None:
                 yield None
@@ -96,10 +121,27 @@ class PhenotyperState:
             return None
         return plate_arr.shape[:2]
 
+    def _stored_offsets(self) -> Sequence[object]:
+        value = self.reference_surface_positions
+        if isinstance(value, np.ndarray):
+            array = np.asarray(value)
+            return list(array) if array.ndim else ()
+        return value if isinstance(value, (list, tuple)) else ()
+
+    def reference_offsets(self) -> list[OffsetMask]:
+        """Read the per-plate masks used by normalization from the saved representation."""
+        positions = self._stored_offsets()
+        if len(positions) != len(self.raw_growth_data):
+            raise ValueError("Reference offsets must contain one control mask per plate")
+        offsets = [np.asarray(mask, dtype=bool) for mask in positions]
+        if any(mask.shape != (2, 2) or mask.sum() != 1 for mask in offsets):
+            raise ValueError("Each control mask must select one of four reference positions")
+        return offsets
+
     def has_reference_surface_positions(self) -> bool:
         return (
             self.phenotypes is not None
-            and len(self.reference_surface_positions) == len(self.phenotypes)
+            and len(self._stored_offsets()) == len(self.phenotypes)
         )
 
     def has_phenotype_filter_undo(self) -> bool:
@@ -120,14 +162,14 @@ class PhenotyperState:
             self.phenotypes is not None
             and any(
                 phenotype in plate
-                for plate in self.phenotypes
+                for plate in _plate_mappings(self.phenotypes)
                 if plate is not None
             )
         )
 
     def has_phenotype(
         self,
-        phenotype: Union[str, Phenotypes, CurvePhaseMetaPhenotypes],
+        phenotype: str | Phenotype,
     ) -> bool:
         if isinstance(phenotype, str):
             try:
@@ -143,17 +185,17 @@ class PhenotyperState:
         ):
             return any(
                 phenotype in plate for plate in
-                self.vector_meta_phenotypes
+                _plate_mappings(self.vector_meta_phenotypes)
                 if plate is not None
             )
         return False
 
-    def has_normalized_phenotype(self, phenotype) -> bool:
+    def has_normalized_phenotype(self, phenotype: Phenotype) -> bool:
         return (
             self.normalized_phenotypes is not None
             and all(
                 True if p is None else phenotype in p
-                for p in self.normalized_phenotypes
+                for p in _plate_mappings(self.normalized_phenotypes)
             )
         )
 
@@ -163,7 +205,7 @@ class PhenotyperState:
             and not all(
                 plate is None
                 or all(plate[phenotype].size == 0 for phenotype in plate)
-                for plate in self.normalized_phenotypes
+                for plate in _plate_mappings(self.normalized_phenotypes)
             )
             and self.normalized_phenotypes.size > 0
         )
@@ -176,16 +218,10 @@ class PhenotyperState:
         )
 
     def has_any_colony_removed_from_plate(self, plate: int) -> bool:
-        return (
-            self.phenotype_filter is not None
-            and (
-                False if self.phenotype_filter[plate] is None
-                else any(
-                    pheno_filter.any() for pheno_filter in
-                    self.phenotype_filter[plate].values()
-                )
-            )
-        )
+        if self.phenotype_filter is None:
+            return False
+        filters = _plate_mapping(self.phenotype_filter[plate])
+        return filters is not None and any(mask.any() for mask in filters.values())
 
     def has_any_colony_removed(self) -> bool:
         return (
@@ -215,18 +251,18 @@ class PhenotyperState:
     def get_phenotype(
         self,
         settings: PhenotyperSettings,
-        phenotype: Union[Phenotypes, CurvePhasePhenotypes],
+        phenotype: Phenotype,
         filtered: bool = True,
         norm_state: NormState = NormState.Absolute,
-        reference_values: Optional[tuple[float, ...]] = None,
-        **kwargs: Any,
-    ) -> list[Optional[Union[FilterArray, np.ndarray]]]:
+        reference_values: Optional[tuple[float | None, ...]] = None,
+        **kwargs: object,
+    ) -> Sequence[FilterArray | np.ndarray | None]:
         """Getting phenotype data
 
         Args:
             phenotype:
                 The phenotype, either a `.growth_phenotypes.Phenotypes`
-                or a `.curve_phase_phenotypes.CurvePhasePhenotypes`
+                or a `.phases.features.CurvePhaseMetaPhenotypes`
             filtered:
                 Optional, if the curve-markings should be present or not on
                 the returned object. Defaults to including curve markings.
@@ -295,31 +331,31 @@ class PhenotyperState:
             return tuple(
                 (
                     None if ref_val is None or plate is None
-                    else ref_val * np.power(2, plate)
+                    else ref_val * np.power(2, plate.masked() if isinstance(plate, FilterArray) else plate)
                 )
                 for ref_val, plate in zip(reference_values, normed_plates)
             )
 
-    def _get_phenotype_data(self, phenotype):
+    def _get_phenotype_data(self, phenotype: Phenotype) -> list[np.ndarray | None]:
         if (
             isinstance(phenotype, CurvePhaseMetaPhenotypes)
             and self.vector_meta_phenotypes is not None
         ):
             return [
                 None if p is None else p[phenotype]
-                for p in self.vector_meta_phenotypes
+                for p in _plate_mappings(self.vector_meta_phenotypes)
             ]
         return [None for _ in self.enumerate_plates]
 
-    def _restructure_growth_phenotype(self, phenotype):
-        def _plate_type_converter_vector(plate):
+    def _restructure_growth_phenotype(self, phenotype: Phenotypes) -> list[np.ndarray | None]:
+        def _plate_type_converter_vector(plate: np.ndarray) -> np.ndarray:
             out = plate.copy()
             if out.dtype == np.floating and out.shape[-1] == 1:
                 return out.reshape(out.shape[:2])
 
             return out
 
-        def _plate_type_converter_scalar(plate):
+        def _plate_type_converter_scalar(plate: np.ndarray) -> np.ndarray:
             dtype = type(plate[0, 0])
             out = np.zeros(plate.shape, dtype=dtype)
 
@@ -329,83 +365,84 @@ class PhenotyperState:
             out[...] = plate
             return out
 
-        def _plate_type_converter(plate):
+        def _plate_type_converter(plate: np.ndarray) -> np.ndarray:
             if plate.ndim == 3:
                 return _plate_type_converter_vector(plate)
             else:
                 return _plate_type_converter_scalar(plate)
 
+        if self.phenotypes is None:
+            return [None for _ in self.enumerate_plates]
         return [
             None if (
                 plate_arr is None
                 or phenotype not in plate_arr
                 or plate_arr[phenotype].size == 0
             ) else _plate_type_converter(plate_arr[phenotype])
-            for plate_arr in self.phenotypes
+            for plate_arr in _plate_mappings(self.phenotypes)
         ]
 
-    def _get_abs_phenotype(self, phenotype, filtered):
+    @overload
+    def _get_abs_phenotype(
+        self,
+        phenotype: Phenotype,
+        filtered: Literal[False],
+    ) -> list[np.ndarray | None]: ...
+
+    @overload
+    def _get_abs_phenotype(
+        self,
+        phenotype: Phenotype,
+        filtered: bool,
+    ) -> Sequence[FilterArray | np.ndarray | None]: ...
+
+    def _get_abs_phenotype(
+        self, phenotype: Phenotype, filtered: bool
+    ) -> Sequence[FilterArray | np.ndarray | None]:
 
         if isinstance(phenotype, Phenotypes):
             data = self._restructure_growth_phenotype(phenotype)
         else:
             data = self._get_phenotype_data(phenotype)
 
-        if filtered:
-            return [
-                None
-                if (
-                    p is None
-                    or phenotype not in self.phenotype_filter[id_plate]
-                )
-                else FilterArray(
-                    p,
-                    self.phenotype_filter[id_plate][phenotype],
-                )
-                for id_plate, p in enumerate(data)
-                ]
-        else:
-            return data
+        return self._filter_plates(data, phenotype) if filtered else data
 
-    def _get_norm_phenotype(self, phenotype, filtered):
-        if (
-            self.normalized_phenotypes is None
-            or not self.has_normalized_phenotype(phenotype)
-        ):
+    def _filter_plates(
+        self,
+        data: Sequence[np.ndarray | None],
+        phenotype: Phenotype,
+    ) -> list[FilterArray | None]:
+        result = []
+        for index, values in enumerate(data):
+            if values is None:
+                result.append(None)
+                continue
+            filters = self.require_plate_filter(index)
+            mask = filters.get(phenotype)
+            result.append(None if mask is None else FilterArray(values, mask))
+        return result
 
-            if self.normalized_phenotypes is None:
-                _logger.warning("No phenotypes have been normalized")
-            else:
-                _logger.warning(
-                    "Phenotypes {0} not included in normalized phenotypes".format(  # noqa: E501
-                        phenotype,
-                    ),
-                )
-            return [None for _ in self.phenotype_filter]
+    def _get_norm_phenotype(
+        self, phenotype: Phenotype, filtered: bool
+    ) -> Sequence[FilterArray | np.ndarray | None]:
+        if self.normalized_phenotypes is None:
+            _logger.warning("No phenotypes have been normalized")
+            return [None for _ in self.enumerate_plates]
+        if not self.has_normalized_phenotype(phenotype):
+            _logger.warning(f"Phenotype {phenotype} not included in normalized phenotypes")
+            return [None for _ in self.enumerate_plates]
 
-        if filtered:
-            return [
-                None if (
-                    p is None
-                    or phenotype not in self.phenotype_filter[id_plate]
-                ) else FilterArray(
-                    p[phenotype],
-                    self.phenotype_filter[id_plate][phenotype],
-                )
-                for id_plate, p in enumerate(self.normalized_phenotypes)
-            ]
-
-        else:
-            return [
-                None if p is None else p[phenotype]
-                for _, p in enumerate(self.normalized_phenotypes)
-            ]
+        data = [
+            None if plate is None else plate[phenotype]
+            for plate in _plate_mappings(self.normalized_phenotypes)
+        ]
+        return self._filter_plates(data, phenotype) if filtered else data
 
     def get_reference_median(
         self,
         settings: PhenotyperSettings,
-        phenotype: Union[Phenotypes, CurvePhasePhenotypes],
-    ) -> tuple[float, ...]:
+        phenotype: Phenotype,
+    ) -> tuple[float | None, ...]:
         """ Getting reference position medians per plate."""
         plates = self.get_phenotype(
             settings,
@@ -417,7 +454,7 @@ class PhenotyperState:
                 get_reference_positions([plate], [offset]),
             )) if plate is not None else None
             for plate, offset in
-            zip(plates, self.reference_surface_positions)
+            zip(plates, self.reference_offsets())
         )
 
     def wipe_extracted_phenotypes(self, keep_filter: bool = False) -> None:
@@ -453,7 +490,7 @@ class PhenotyperState:
                 _logger.info("Removing filter undo history")
             self.phenotype_filter_undo = None
 
-    def init_remove_filter_and_undo_actions(self, settings: PhenotyperSettings):
+    def init_remove_filter_and_undo_actions(self, settings: PhenotyperSettings) -> None:
         if self.phenotypes is None:
             self.phenotype_filter = None
             self.phenotype_filter_undo = None
@@ -539,29 +576,31 @@ class PhenotyperState:
                 for plate in self.phenotypes
             ]
         else:
-            growth_filter = [[] for _ in self.phenotypes]
+            growth_filter = [np.array([], dtype=int) for _ in self.phenotypes]
 
-        for phenotype in settings.phenotypes_inclusion():
+        for phenotype in settings.inclusion():
             if not self.has_phenotype(phenotype):
                 continue
 
             phenotype_data = self._get_abs_phenotype(phenotype, False)
 
             for plate_index in range(self.phenotypes.shape[0]):
-                if phenotype_data[plate_index] is None:
+                plate_data = phenotype_data[plate_index]
+                if plate_data is None:
                     continue
 
-                if phenotype not in self.phenotype_filter[plate_index]:
+                filters = self.require_plate_filter(plate_index)
+                if phenotype not in filters:
                     self._init_plate_filter(
                         plate_index,
                         phenotype,
-                        phenotype_data[plate_index],
+                        plate_data,
                         growth_filter[plate_index],
                     )
 
                 elif (
-                    self.phenotype_filter[plate_index][phenotype].shape
-                    != phenotype_data[plate_index].shape
+                    filters[phenotype].shape
+                    != plate_data.shape
                 ):
                     _logger.warning(
                         "The phenotype filter doesn't match plate {0} shape!".format(  # noqa: E501
@@ -571,31 +610,40 @@ class PhenotyperState:
                     self._init_plate_filter(
                         plate_index,
                         phenotype,
-                        phenotype_data[plate_index],
+                        plate_data,
                         growth_filter[plate_index],
                     )
 
+    def require_plate_filter(self, plate_index: int) -> PlatePhenotypes:
+        if self.phenotype_filter is None:
+            raise ValueError("Phenotype filter has not been initialized")
+        plate = _plate_mapping(self.phenotype_filter[plate_index])
+        if plate is None:
+            raise ValueError(f"No phenotype filter for plate {plate_index}")
+        return plate
+
     def _init_plate_filter(
         self,
-        plate_index,
-        phenotype,
-        phenotype_data,
-        growth_filter,
-    ):
-        self.phenotype_filter[plate_index][phenotype] = np.zeros(
+        plate_index: int,
+        phenotype: Phenotype,
+        phenotype_data: np.ndarray | None,
+        growth_filter: np.ndarray,
+    ) -> None:
+        filters = self.require_plate_filter(plate_index)
+        filters[phenotype] = np.zeros(
             self.raw_growth_data[plate_index].shape[:2],
             dtype=np.int8,
         )
         if phenotype_data is not None:
-            self.phenotype_filter[plate_index][phenotype][
+            filters[phenotype][
                 np.where(np.isfinite(phenotype_data) == False)  # noqa: E712
             ] = Filter.UndecidedProblem.value
 
-            self.phenotype_filter[plate_index][phenotype][
+            filters[phenotype][
                 growth_filter
             ] = Filter.NoGrowth.value
 
-        if self.phenotype_filter_undo[plate_index]:
+        if self.phenotype_filter_undo is not None and self.phenotype_filter_undo[plate_index]:
             _logger.warning(
                 "Undo cleared for plate {0} because of rewriting, better solution not yet implemented.".format(  # noqa: E501
                     plate_index + 1,

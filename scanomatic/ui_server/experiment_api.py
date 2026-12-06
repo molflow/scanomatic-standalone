@@ -1,7 +1,7 @@
 import os
 
-from flask import Flask, jsonify, request
-from flask_restful import Api  # type: ignore
+from flask import Flask, Response, jsonify, request
+from flask_restful import Api
 
 from scanomatic.data_processing.project import remove_state_from_path
 from scanomatic.io.app_config import Config
@@ -9,15 +9,13 @@ from scanomatic.io.logger import get_logger
 from scanomatic.io.rpc_client import _ClientProxy
 from scanomatic.models.compile_project_model import COMPILE_ACTION
 from scanomatic.models.factories.analysis_factories import AnalysisModelFactory
-from scanomatic.models.factories.compile_project_factory import (
-    CompileProjectFactory
-)
+from scanomatic.models.factories.compile_project_factory import CompileProjectFactory
 from scanomatic.models.factories.features_factory import FeaturesFactory
 from scanomatic.models.factories.scanning_factory import ScanningModelFactory
 from scanomatic.models.validators.validate import (
     get_invalid_as_text,
     get_invalid_names,
-    validate
+    validate,
 )
 from scanomatic.util import bioscreen
 
@@ -27,10 +25,10 @@ from .resources import ScanCollection
 _logger = get_logger("Experiment/Project API")
 
 
-def add_routes(app: Flask, rpc_client: _ClientProxy):
+def add_routes(app: Flask, rpc_client: _ClientProxy) -> None:
 
     @app.route("/api/project/feature_extract", methods=['post'])
-    def _feature_extract_api():
+    def _feature_extract_api() -> Response:
         data_object = request.get_json(silent=True, force=True)
         if data_object is None:
             return json_abort(
@@ -78,7 +76,7 @@ def add_routes(app: Flask, rpc_client: _ClientProxy):
             )
 
     @app.route("/api/project/feature_extract/bioscreen", methods=['post'])
-    def _feature_extract_bioscreen_api():
+    def _feature_extract_bioscreen_api() -> Response:
         data_object = request.get_json(silent=True, force=True)
         if data_object is None:
             return json_abort(
@@ -128,6 +126,8 @@ def add_routes(app: Flask, rpc_client: _ClientProxy):
             time_scale=time_scale,
             preprocess=preprocess,
         )
+        if project is None:
+            return json_abort(400, reason="Could not parse Bioscreen data")
         project.save_state(output, ask_if_overwrite=False)
 
         try_keep_qc = bool(data_object.get("try_keep_qc", False))
@@ -162,7 +162,7 @@ def add_routes(app: Flask, rpc_client: _ClientProxy):
             )
 
     @app.route("/api/project/analysis", methods=['post'])
-    def _analysis_api():
+    def _analysis_api() -> Response:
         data_object = request.get_json()
         if data_object is None:
             return json_abort(
@@ -264,7 +264,7 @@ def add_routes(app: Flask, rpc_client: _ClientProxy):
             )
 
     @app.route("/api/project/experiment", methods=['post'])
-    def _experiment_api():
+    def _experiment_api() -> Response:
         data_object = request.get_json(silent=True, force=True)
         if data_object is None:
             return json_abort(
@@ -334,7 +334,7 @@ def add_routes(app: Flask, rpc_client: _ClientProxy):
             )
 
     @app.route("/api/project/compile", methods=['post'])
-    def _compile_api():
+    def _compile_api() -> Response:
         data_object = request.get_json(silent=True, force=True)
         if data_object is None:
             return json_abort(
@@ -376,7 +376,7 @@ def add_routes(app: Flask, rpc_client: _ClientProxy):
             ),
         )
 
-        dict_model = CompileProjectFactory.dict_from_path_and_fixture(
+        model = CompileProjectFactory.from_path_and_fixture(
             path,
             fixture=fixture,
             is_local=fixture_is_local,
@@ -386,24 +386,26 @@ def add_routes(app: Flask, rpc_client: _ClientProxy):
             ),
         )
 
-        n_images_in_folder = len(dict_model['images'])
+        if model is None:
+            return json_abort(400, reason="Invalid project path")
+        n_images_in_folder = len(model.images)
 
         if images:
 
-            dict_model['images'] = [
-                p for p in dict_model['images']
-                if os.path.basename(p['path']) in images
+            model.images = [
+                image for image in model.images
+                if os.path.basename(image.path) in images
             ]
 
             _logger.info(
                 "Manual selection of images, {0} included of {1} requested compared to {2} in folder.".format(  # noqa: E501
-                    len(dict_model['images']),
+                    len(model.images),
                     len(images),
                     n_images_in_folder
                 ),
             )
 
-            if len(dict_model['images']) != len(images):
+            if len(model.images) != len(images):
                 return json_abort(
                     400,
                     reason="The manually set list of images could not be satisfied"  # noqa: E501
@@ -416,6 +418,7 @@ def add_routes(app: Flask, rpc_client: _ClientProxy):
                 ),
             )
 
+        dict_model = CompileProjectFactory.to_dict(model)
         dict_model["overwrite_pinning_matrices"] = data_object.get(
             "pinning_matrices",
             [],

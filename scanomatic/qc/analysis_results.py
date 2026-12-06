@@ -1,11 +1,15 @@
 import glob
 import os
 import re
+from collections.abc import Iterator, Sequence
+from pathlib import Path
 
 import numpy as np
-from matplotlib import pyplot as plt  # type: ignore
-# This import is used in 3D plotting just not explicitly stupid matplotlib
-from mpl_toolkits.mplot3d import Axes3D  # type: ignore  # noqa: F401
+from matplotlib import pyplot as plt
+from matplotlib.axes import Axes
+from matplotlib.colors import Colormap
+from matplotlib.figure import Figure
+from matplotlib.patches import Rectangle
 
 from scanomatic.generics.maths import mid50_mean
 from scanomatic.io.image_data import ImageData
@@ -20,8 +24,10 @@ _logger = get_logger("Phenotype Results QC")
 _marker_sequence = ['v', 'o', 's', '+', 'x', 'D', '*', '^']
 
 
-def _square_ax(ax):
-    fig = ax.figure
+def _square_ax(ax: Axes) -> None:
+    fig = ax.get_figure(root=True)
+    if fig is None:
+        raise ValueError("The supplied axes do not belong to a figure")
 
     fig_width = fig.get_figwidth()
     fig_height = fig.get_figheight()
@@ -41,7 +47,11 @@ def _square_ax(ax):
     ax.set_position(extents)
 
 
-def calculate_growth_curve(data_paths, blob_paths, background_paths=None):
+def calculate_growth_curve(
+    data_paths: Sequence[str],
+    blob_paths: Sequence[str],
+    background_paths: Sequence[str] | None = None,
+) -> np.ndarray:
     if background_paths is not None:
         return np.array([
             (
@@ -81,47 +91,55 @@ def calculate_growth_curve(data_paths, blob_paths, background_paths=None):
         ])
 
 
-def plot_growth_curve(growth_data, position, ax=None, save_target=None):
+def plot_growth_curve(
+    growth_data: str,
+    position: tuple[int, int, int],
+    ax: Axes | None = None,
+    save_target: str | Path | None = None,
+) -> tuple[Axes, np.ndarray, Rectangle]:
     if ax is None:
         ax = plt.figure().gca()
 
     times, data = ImageData.read_image_data_and_time(growth_data)
+    if times is None or data is None:
+        raise ValueError(f"No growth curve data in {growth_data}")
 
     ax.semilogy(
         times,
         data[position[0]][position[1], position[2]],
         "g-",
-        basey=2,
+        base=2,
     )
     ax.set_xlim(xmin=0, xmax=times.max() + 1)
     ax.set_xlabel("Time [h]")
     ax.set_ylabel("Population size [cells]")
-    curve_times = ax.lines[0].get_data()[0]
 
     polygon = ax.axvspan(0, 0, color=(0, 1, 0, 0.5))
-    polygon.xy = np.vstack((polygon.xy, polygon.xy[0].reshape(1, 2)))
 
     if save_target is not None:
-        ax.figure.savefig(save_target)
+        fig = ax.get_figure(root=True)
+        if fig is None:
+            raise ValueError("Cannot save a growth curve without a figure")
+        fig.savefig(save_target)
 
-    return ax, curve_times, polygon
+    return ax, times, polygon
 
 
-def set_axvspan_width(polygon, width):
-    polygon.xy[2:4, 0] = width
+def set_axvspan_width(polygon: Rectangle, width: float) -> None:
+    polygon.set_width(width)
 
 
 def animate_colony_growth(
-    save_target,
-    position,
-    analysis_folder,
-    fps=12,
-    project_compilation=None,
-    fig=None,
-    cmap=plt.cm.gray,
-    colony_title=None,
-    positioning="one-time",
-):
+    save_target: str | Path,
+    position: tuple[int, int, int],
+    analysis_folder: str,
+    fps: int = 12,
+    project_compilation: str | None = None,
+    fig: Figure | None = None,
+    cmap: Colormap = plt.get_cmap("gray"),
+    colony_title: str | None = None,
+    positioning: str = "one-time",
+) -> None:
 
     _logger.info("Loading colony images")
     times, images, _ = load_colony_images_for_animation(
@@ -153,7 +171,7 @@ def animate_colony_growth(
     fig.tight_layout(h_pad=0.5)
 
     @MovieWriter(save_target, "Colony growth animation", fps=fps, fig=fig)
-    def _plotter():
+    def _plotter() -> Iterator[None]:
 
         for i, time in enumerate(times):
             im_ax.set_title(
@@ -169,10 +187,10 @@ def animate_colony_growth(
 
 
 def detection_files(
-    data_pos,
-    source_location=None,
-    suffix=".calibrated.image.npy",
-):
+    data_pos: tuple[int, int, int],
+    source_location: str | None = None,
+    suffix: str = ".calibrated.image.npy",
+) -> tuple[np.ndarray, np.ndarray]:
 
     if source_location is None:
         source_location = Paths().log
@@ -181,20 +199,25 @@ def detection_files(
         source_location,
         "grid_cell_*_{0}_{1}_{2}".format(*data_pos) + suffix,
     )
-    files = np.array(glob.glob(pattern))
-    image_indices = [int(_pattern.match(f).groups()[0]) for f in files]
+    files = []
+    image_indices = []
+    for path in glob.glob(pattern):
+        match = _pattern.fullmatch(path)
+        if match is not None:
+            files.append(path)
+            image_indices.append(int(match[1]))
     index_order = np.argsort(image_indices)
-    return files[index_order], np.array(image_indices)[index_order]
+    return np.array(files)[index_order], np.array(image_indices)[index_order]
 
 
 def animate_blob_detection(
-    save_target,
-    position,
-    analysis_folder,
-    fig=None,
-    fps=12,
-    interval=None,
-):
+    save_target: str | Path,
+    position: tuple[int, int, int],
+    analysis_folder: str,
+    fig: Figure | None = None,
+    fps: int = 12,
+    interval: float | None = None,
+) -> None:
 
     if fig is None:
         fig = plt.figure()
@@ -237,7 +260,7 @@ def animate_blob_detection(
         ))
 
     @MovieWriter(save_target, "Colony detection animation", fps=fps, fig=fig)
-    def _plotter():
+    def _plotter() -> Iterator[None]:
 
         for idx, index in enumerate(image_indices):
             ims[0].set_data(np.load(
@@ -277,15 +300,15 @@ def animate_blob_detection(
 
 
 def animate_3d_colony(
-    save_target,
-    position,
-    analysis_folder,
-    fig=None,
-    fps=12,
-    interval=None,
-    height_conversion=.001,
-    rotation_speed=5.,
-):
+    save_target: str | Path,
+    position: tuple[int, int, int],
+    analysis_folder: str,
+    fig: Figure | None = None,
+    fps: int = 12,
+    interval: float | None = None,
+    height_conversion: float = 0.001,
+    rotation_speed: float = 5.0,
+) -> None:
 
     if fig is None:
         fig = plt.figure(figsize=(10, 3))
@@ -322,7 +345,7 @@ def animate_3d_colony(
     _square_ax(curve_ax)
 
     @MovieWriter(save_target, "Colony detection animation", fps=fps, fig=fig)
-    def _plotter():
+    def _plotter() -> Iterator[None]:
 
         ax3d = None
 
@@ -377,19 +400,21 @@ def animate_3d_colony(
 
 
 def animate_example_curves(
-    save_target,
-    growth_data=None,
-    fig=None,
-    fps=2,
-    ax_title=None,
-    duration=4,
-    legend=None,
-    cmap=plt.cm.terrain,
-    **kwargs,
-):
+    save_target: str | Path,
+    growth_data: str | bytes | os.PathLike[str] | os.PathLike[bytes] | Sequence[str] | None = None,
+    fig: Figure | None = None,
+    fps: int = 2,
+    ax_title: str | None = None,
+    duration: float = 4,
+    legend: Sequence[str] | None = None,
+    cmap: Colormap = plt.get_cmap("terrain"),
+    **kwargs: object,
+) -> None:
 
-    if isinstance(growth_data, bytes):
-        growth_data = [growth_data]
+    if growth_data is None:
+        raise ValueError("Provide at least one growth data path")
+    if isinstance(growth_data, (str, bytes, os.PathLike)):
+        growth_data = [os.fsdecode(os.fspath(growth_data))]
 
     if fig is None:
         fig = plt.figure()
@@ -399,11 +424,12 @@ def animate_example_curves(
 
     for path in growth_data:
         t, d = ImageData.read_image_data_and_time(path)
+        if t is None or d is None:
+            raise ValueError(f"No growth curve data in {path}")
         times.append(t)
         data.append(d)
 
     ax = plt.gca()
-    ax.set_title(ax_title)
 
     curves = []
     data_sets = len(data)
@@ -412,7 +438,7 @@ def animate_example_curves(
             times[i],
             data[i][0][0, 0],
             marker=_marker_sequence[i],
-            basey=2,
+            base=2,
             color=cmap(i/data_sets),
             mec=cmap(i/data_sets),
             **kwargs,
@@ -428,7 +454,7 @@ def animate_example_curves(
         ax.legend(legend, loc='lower right')
 
     @MovieWriter(save_target, "Example Curves", fps=fps, fig=fig)
-    def _plotter():
+    def _plotter() -> Iterator[None]:
 
         elapsed = 0
 

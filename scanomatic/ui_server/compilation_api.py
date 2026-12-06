@@ -2,26 +2,26 @@ import os
 from glob import glob
 from itertools import chain
 
-from flask import jsonify
+from flask import Flask, Response, jsonify
 
 from scanomatic.data_processing.project import path_has_saved_project_state
 from scanomatic.io import image_loading
-from scanomatic.io.jsonizer import load_first
+from scanomatic.io.jsonizer import load_first_model
 from scanomatic.io.paths import Paths
 from scanomatic.models.compile_project_model import CompileInstructionsModel
-from scanomatic.models.factories.compile_project_factory import (
-    CompileProjectFactory
-)
+from scanomatic.models.factories.compile_project_factory import CompileProjectFactory
 from scanomatic.ui_server.general import (
     convert_path_to_url,
     convert_url_to_path,
     get_search_results,
     json_response,
-    serve_numpy_as_image
+    serve_numpy_as_image,
 )
 
+from .general import json_abort
 
-def add_routes(app):
+
+def add_routes(app: Flask) -> None:
     """
 
     :param app: The flask webb app
@@ -34,12 +34,12 @@ def add_routes(app):
     @app.route("/api/compile/colony_image/<int:time_index>/<int:plate>/<int:outer>/<int:inner>/<path:project>")  # noqa: E501
     @app.route("/api/compile/colony_image/<int:plate>/<int:outer>/<int:inner>/<path:project>")  # noqa: E501
     def get_colony_image(
-        time_index=0,
-        plate=None,
-        outer=None,
-        inner=None,
-        project=None,
-    ):
+        time_index: int = 0,
+        plate: int | None = None,
+        outer: int | None = None,
+        inner: int | None = None,
+        project: str | None = None,
+    ) -> Response:
         base_url = "/api/compile/colony_image"
 
         path = convert_url_to_path(project)
@@ -54,6 +54,8 @@ def add_routes(app):
                 **get_search_results(path, base_url),
             )
 
+        if plate is None or outer is None or inner is None:
+            return json_abort(400, reason="Plate, row and column are required")
         im = image_loading.load_colony_image(
             (plate, outer, inner),
             analysis_directory=path,
@@ -65,10 +67,10 @@ def add_routes(app):
     @app.route("/api/compile/instructions", defaults={'project': ''})
     @app.route("/api/compile/instructions/", defaults={'project': ''})
     @app.route("/api/compile/instructions/<path:project>")
-    def get_compile_instructions(project=None):
+    def get_compile_instructions(project: str | None = None) -> Response:
         base_url = "/api/compile/instructions"
         path = convert_url_to_path(project)
-        model: CompileInstructionsModel = load_first(path)
+        model = load_first_model(path, CompileInstructionsModel)
 
         if model is None:
             scan_instructions = [
@@ -162,18 +164,20 @@ def add_routes(app):
             ))
 
     @app.route("/api/compile/image_list/<location>/<path:project>")
-    def get_compile_image_list(location='root', project=None):
+    def get_compile_image_list(location: str = 'root', project: str | None = None) -> Response:
 
         if location != 'root':
             return jsonify(success=False, reason='Illegal location')
 
         path = convert_url_to_path(project)
-        model = CompileProjectFactory.dict_from_path_and_fixture(path)
+        model = CompileProjectFactory.from_path_and_fixture(path)
+        if model is None:
+            return json_abort(400, reason="Invalid project path")
         return jsonify(
             images=[
                 {
-                    "index": m['index'],
-                    'file': os.path.basename(m['path'])
-                } for m in model['images']
+                    "index": image.index,
+                    "file": os.path.basename(image.path),
+                } for image in model.images
             ],
         )

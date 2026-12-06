@@ -1,73 +1,45 @@
-import fnmatch
-import http.client
-from hashlib import sha256
-from io import BytesIO
-from typing import NamedTuple, Union
+from http import HTTPStatus
 
 import pytest
 import requests
 
-
-class ImagePayload(NamedTuple):
-    image: BytesIO
-    filename: str
-    digest: str
+from tests.system.http import HTTP_TIMEOUT, post_scan
 
 
-@pytest.fixture
-def image():
-    data = b'I am an image'
-    return ImagePayload(
-        BytesIO(data), 'my_image.tiff', sha256(data).hexdigest()
-    )
-
-
-def get_number_of_images(scanomatic, project):
-    params: dict[str, Union[str, int]] = {
-        'suffix': '.tiff',
-        'isDirectory': 0,
-        'checkHasAnalysis': 0,
-    }
+def project_images(scanomatic: str, project: str) -> list[str]:
     response = requests.get(
-        scanomatic + '/api/tools/path/root/{}/'.format(project),
-        params=params,
+        f'{scanomatic}/api/compile/image_list/root/{project}',
+        timeout=HTTP_TIMEOUT,
     )
-    suggestions = fnmatch.filter(response.json()['suggestions'], '*.tiff')
-    return len(suggestions)
+    assert response.status_code == HTTPStatus.OK, response.text
+    return [image['file'] for image in response.json()['images']]
 
 
-def test_upload_image(scanomatic, image):
+def test_upload_image(scanomatic: str) -> None:
     project = 'my/project'
-    assert get_number_of_images(scanomatic, project) == 0
-    response = requests.post(
-        scanomatic + '/api/scans',
-        data={
-            'project': project,
-            'scan_index': 5,
-            'timedelta': 789,
-            'digest': image.digest,
-        },
-        files={
-            'image': (image.filename, image.image, 'image/tiff'),
-        },
-    )
-    assert response.status_code == http.client.CREATED, response.content
-    assert get_number_of_images(scanomatic, project) == 1
+    response = post_scan(scanomatic, project, b'test image', index=5, seconds=789)
+    assert response.status_code == HTTPStatus.CREATED, response.text
+    assert 'project_0005_789.0000.tiff' in project_images(scanomatic, project)
 
 
-def test_upload_image_unknown_project(scanomatic, image):
+def test_upload_image_unknown_project(scanomatic: str) -> None:
     project = 'unknown/project'
-    response = requests.post(
-        scanomatic + '/api/scans',
-        data={
-            'project': project,
-            'scan_index': 5,
-            'timedelta': 789,
-            'digest': image.digest,
-        },
-        files={
-            'image': (image.filename, image.image, 'image/tiff'),
-        },
+    response = post_scan(scanomatic, project, b'test image', index=5, seconds=789)
+    assert response.status_code == HTTPStatus.BAD_REQUEST, response.text
+    assert project_images(scanomatic, project) == []
+
+
+@pytest.mark.parametrize(('field', 'overrides'), [
+    ('digest', {'digest': '0' * 64}),
+    ('image', {'content_type': 'image/png'}),
+])
+def test_rejected_upload_leaves_no_image(
+    scanomatic: str, field: str, overrides: dict[str, str]
+) -> None:
+    project = 'my/project'
+    response = post_scan(
+        scanomatic, project, b'test image', index=6, seconds=790, **overrides
     )
-    assert response.status_code == http.client.BAD_REQUEST, response.content
-    assert get_number_of_images(scanomatic, project) == 0
+    assert response.status_code == HTTPStatus.BAD_REQUEST, response.text
+    assert field in response.json()['message']
+    assert 'project_0006_790.0000.tiff' not in project_images(scanomatic, project)

@@ -17,7 +17,7 @@ class TestEmailSerializer:
         self,
         data: Optional[Union[str, list[str]]],
         expected: str,
-    ):
+    ) -> None:
         assert email_serializer(serialize=data) == expected
 
     @pytest.mark.parametrize("serialized,expected", (
@@ -29,5 +29,5 @@ class TestEmailSerializer:
         self,
         serialized: Optional[Union[str, list[str]]],
         expected: str,
-    ):
+    ) -> None:
         assert email_serializer(enforce=serialized) == expected
