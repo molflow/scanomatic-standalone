@@ -1,0 +1,13 @@
+[archived-project]
+scanner = 1
+time_between_scans = 20.0
+scanning_program = scanimage
+number_of_scans = 217
+scanner_hardware = EPSON V700
+version = v1.5.7
+scanning_program_version = scanimage (sane-backends) 1.0.26git; backend version 1.0.26
+mode = TPU
+
+[Auxillary Information]
+plate_storage = Unknown
+culture_source = Unknown

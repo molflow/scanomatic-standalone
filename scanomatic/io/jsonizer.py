@@ -317,6 +317,16 @@ def load_first(path: Union[str, Path]) -> Any:
     return content
 
 
+def load_first_model(path: str | Path, model_type: type[T]) -> T | None:
+    """Read one model from a standalone file or the first entry in a list."""
+    value = load_first(path)
+    if isinstance(value, model_type):
+        return value
+    if value is not None:
+        _LOGGER.warning(f"Expected {model_type.__name__} in {path}, got {type(value).__name__}")
+    return None
+
+
 def _merge(model: Model, update: Model) -> bool:
     for key in model.keys():
         item = model[key]

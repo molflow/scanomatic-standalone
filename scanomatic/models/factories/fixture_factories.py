@@ -1,5 +1,5 @@
 import re
-from typing import Optional, SupportsInt, cast
+from typing import cast
 
 from scanomatic.generics.abstract_model_factory import (
     AbstractModelFactory,
@@ -74,20 +74,6 @@ class FixtureFactory(AbstractModelFactory):
 
     @classmethod
     def create(cls, **settings) -> FixtureModel:
-        plate_str = "plate_{0}_area"
-        plate_index_pattern = r"\d+"
-
-        def get_index_from_name(name) -> int:
-            peoples_index_offset = 1
-            plate_index = cast(
-                Optional[SupportsInt],
-                re.search(plate_index_pattern, name),
-            )
-            if plate_index is None:
-                raise ValueError(f"Could not find index from name '{name}'")
-
-            return int(plate_index) - peoples_index_offset
-
         for (old_name, new_name) in [
             ("grayscale_indices", "grayscale_targets"),
             ("mark_X", "orientation_marks_x"),
@@ -102,21 +88,17 @@ class FixtureFactory(AbstractModelFactory):
         if "plates" not in settings or not settings["plates"]:
             settings["plates"] = []
 
-        for plate_name in re.findall(
-            plate_str.format(plate_index_pattern),
-            ", ".join(list(settings.keys()))
-        ):
-            index = get_index_from_name(plate_name)
-            if plate_name in settings and settings[plate_name]:
-                (x1, y1), (x2, y2) = settings[plate_name]
+        for plate_name in list(settings):
+            match = re.fullmatch(r"plate_(\d+)_area", plate_name)
+            if match and settings[plate_name]:
+                (x1, y1), (x2, y2) = settings.pop(plate_name)
                 settings["plates"].append(FixturePlateFactory.create(
-                    index=index,
+                    index=int(match.group(1)),
                     x1=x1,
                     x2=x2,
                     y1=y1,
                     y2=y2,
                 ))
-                del settings[plate_name]
 
         return cast(
             FixtureModel,

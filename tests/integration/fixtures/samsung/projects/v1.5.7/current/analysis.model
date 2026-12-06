@@ -1,0 +1,28 @@
+{
+  "__MODEL__": "AnalysisModel",
+  "__CONTENT__": {
+    "one_time_grayscale": false,
+    "one_time_positioning": true,
+    "chain": true,
+    "use_local_fixture": false,
+    "output_directory": "analysis",
+    "stop_at_image": -1,
+    "image_data_output_item": {
+      "__ENUM__": "COMPARTMENTS",
+      "__CONTENT__": "Blob"
+    },
+    "image_data_output_measure": {
+      "__ENUM__": "MEASURES",
+      "__CONTENT__": "Sum"
+    },
+    "grid_model": {
+      "__MODEL__": "GridModel",
+      "__CONTENT__": {
+        "use_utso": true,
+        "manual_threshold": 0.05,
+        "median_coefficient": 0.99
+      }
+    },
+    "plate_image_inclusion": null
+  }
+}

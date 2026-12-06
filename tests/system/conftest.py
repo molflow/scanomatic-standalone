@@ -26,14 +26,6 @@ def scanomatic(docker_services):
     return url
 
 
-@pytest.fixture(scope='session')
-def archived_scan(pytestconfig):
-    return (
-        pytestconfig.rootpath / 'tests' / 'integration' / 'fixtures' / 'proj1'
-        / 'proj1_0215_258418.2895.tiff'
-    )
-
-
 @pytest.fixture(
     scope='function',
     ids=['chrome', 'firefox'],

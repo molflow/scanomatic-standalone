@@ -47,6 +47,7 @@ dependencies = [
 [project.optional-dependencies]
 test = [
   "mock==4.0.3",
+  "pydantic>=2.12,<3",
   "pytest==7.2.0",
   "pytest-cov==4.0.0",
   "pytest-flask==1.2.0",
@@ -67,6 +68,7 @@ typecheck = [
 ]
 dev = [
   "mock==4.0.3",
+  "pydantic>=2.12,<3",
   "pandas-stubs==1.5.3.230321",
   "pytest-cov==4.0.0",
   "pytest-docker<3.0.0",

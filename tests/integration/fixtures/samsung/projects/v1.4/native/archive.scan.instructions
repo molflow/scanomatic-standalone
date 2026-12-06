@@ -1,0 +1,23 @@
+[archived-project]
+time_between_scans = 20.0
+version = v1.4
+number_of_scans = 217
+mode = TPU
+scanner_hardware = EPSON V700
+scanner = 3
+
+[Auxillary Information]
+plate_storage = Fresh
+culture_source = Freezer80
+
+[Plate 1]
+index = 0
+
+[Plate 2]
+index = 1
+
+[Plate 3]
+index = 2
+
+[Plate 4]
+index = 3

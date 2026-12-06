@@ -1,0 +1,14 @@
+[archived-project]
+compile_action = InitiateAndSpawnAnalysis
+start_time = 0.0
+fixture_type = Local
+
+[0]
+index = 0
+path = archive_0000_30.5806.tiff
+time_stamp = 30.5806
+
+[1]
+index = 1
+path = archive_0001_1235.2630.tiff
+time_stamp = 1235.263

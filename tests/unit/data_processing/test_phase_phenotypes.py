@@ -1,4 +1,5 @@
 import numpy as np
+import pytest
 
 from scanomatic.data_processing.phases.analysis import (
     DEFAULT_THRESHOLDS,
@@ -60,6 +61,26 @@ def build_model(phenotyper_object, test_curve):
         == phenotyper_object.smooth_growth_data[0].shape
     return get_data_needed_for_segmentation(
         phenotyper_object, 0, (0, test_curve), DEFAULT_THRESHOLDS)
+
+
+@pytest.mark.parametrize(("regression_size", "expected_slopes"), [
+    (5, [1., 1., 1., 1., 1.]),
+    (3, [0.5, 0.5, 1., 1.]),
+])
+def test_short_series_preserves_fitted_slopes_and_masks_curvature(
+    regression_size: int, expected_slopes: list[float],
+) -> None:
+    times = np.arange(len(expected_slopes), dtype=float)
+    growth = np.exp2(10 + times ** 2 / 4).reshape(1, 1, 1, -1)
+    phenotyper = Phenotyper(growth, times, linear_regression_size=regression_size)
+    phenotyper.state.smooth_growth_data = growth
+
+    model = build_model(phenotyper, 0)
+
+    assert model.dydt is not None and not np.ma.getmaskarray(model.dydt).any()
+    np.testing.assert_allclose(model.dydt, expected_slopes)
+    assert model.d2yd2t is not None and model.d2yd2t.shape == times.shape
+    assert np.ma.getmaskarray(model.d2yd2t).all()
 
 
 # @pytest.mark.skip(

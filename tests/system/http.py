@@ -3,9 +3,18 @@ from http import HTTPStatus
 from time import monotonic, sleep
 
 import requests
+from pydantic import BaseModel, ConfigDict
 
 
 HTTP_TIMEOUT = 5
+
+
+class AnalysisInstructions(BaseModel):
+    model_config = ConfigDict(strict=True)
+
+    compilation: str
+    ccc: str | None
+    pinning_matrices: list[list[int] | None]
 
 
 def post_scan(

@@ -1,0 +1,25 @@
+{
+  "__MODEL__": "CompileInstructionsModel",
+  "__CONTENT__": {
+    "compile_action": {
+      "__ENUM__": "COMPILE_ACTION",
+      "__CONTENT__": "Initiate"
+    },
+    "fixture_type": {
+      "__ENUM__": "FIXTURE",
+      "__CONTENT__": "Global"
+    },
+    "start_time": 0.0,
+    "images": [
+      {
+        "__MODEL__": "CompileImageModel",
+        "__CONTENT__": {
+          "index": 0,
+          "time_stamp": 35.9847009182,
+          "path": "archive_0000_35.9847.tiff"
+        }
+      }
+    ],
+    "overwrite_pinning_matrices": null
+  }
+}

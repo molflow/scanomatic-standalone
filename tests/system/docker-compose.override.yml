@@ -18,7 +18,8 @@ services:
       - ./tests/integration/fixtures/proj1/proj1.project.compilation:/somprojects/proj1/proj1.project.compilation:ro
       - ./tests/integration/fixtures/proj1/proj1.project.compilation.instructions:/somprojects/proj1/proj1.project.compilation.instructions:ro
       - ./tests/integration/fixtures/proj1/proj1_0215_258418.2895.tiff:/somprojects/proj1/proj1_0215_258418.2895.tiff:ro
-      - ./tests/integration/fixtures/proj1/fixture.config:/somprojects/pipeline/fixture.config:ro
+      - ./tests/integration/fixtures/samsung/growth-series/fixture.config:/somprojects/pipeline/fixture.config:ro
+      - ./tests/integration/fixtures/samsung/images/silverfast-2017.tiff:/root/.scan-o-matic/config/fixtures/archived-strip.config.tiff:ro
       - ./tests/system/data/TESTUMz.ccc:/root/.scan-o-matic/config/ccc/TESTUMz.ccc:ro
       - ./tests/system/data/no-hardware.config:/tmp/scanomatic-test.config:ro
 

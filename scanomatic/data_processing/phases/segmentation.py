@@ -216,6 +216,12 @@ def segment(
     _fill_undefined_gaps(segmentation_model.phases)
 
 
+def _align_derivative(values: np.ndarray, scan_count: int) -> np.ma.MaskedArray:
+    padding = scan_count - values.size
+    left = padding // 2
+    return np.ma.masked_invalid(np.pad(values, (left, padding - left), mode='edge'))
+
+
 def get_data_needed_for_segmentation(
     phenotyper_object,
     plate: int,
@@ -252,43 +258,31 @@ def get_data_needed_for_segmentation(
     )
     model.times = cast(np.ndarray, phenotyper_object.times)
 
-    # Smoothing kernel for derivatives
-    gauss = gaussian(7, 3)
-    gauss /= gauss.sum()
+    slopes = phenotyper_object.get_derivative(plate, pos)
+    scan_count = model.times.size
+    if slopes.size == 1:
+        # A regression spanning the entire series gives one slope and no curvature.
+        dydt = slopes
+        d2yd2t = np.array([np.nan])
+    else:
+        gauss = gaussian(7, 3)
+        gauss /= gauss.sum()
+        difference = [1., 0., -1.]
+        dydt = convolve(slopes, gauss, mode='valid')
+        d2yd2t = convolve(dydt, difference, mode='valid')
+        d2yd2t = convolve(d2yd2t, gauss, mode='valid')
+        if max(dydt.size, d2yd2t.size) > scan_count:
+            # A longer kernel can make 'valid' convolution exceed the scan grid.
+            # Use the measured slopes and any supported centered differences.
+            dydt = slopes
+            d2yd2t = (
+                convolve(slopes, difference, mode='valid')
+                if slopes.size >= 3 else np.array([np.nan])
+            )
 
-    # Some center weighted smoothing of derivative, we only care for general
-    # shape
-    dydt = convolve(
-        phenotyper_object.get_derivative(plate, pos),
-        gauss,
-        mode='valid',
-    )
-    d_offset = (model.times.size - dydt.size) // 2
-    model.dydt = np.ma.masked_invalid(np.hstack((
-        [dydt[0] for _ in range(d_offset)],
-        dydt,
-        [dydt[-1] for _ in range(d_offset)],
-    )))
-    model.dydt = cast(np.ma.MaskedArray, model.dydt)
-
-    # model.dydt_ranks = np.abs(dydt).filled(
-    #     model.dydt.min() - 1
-    # ).argsort().argsort()
-
-    # Because of hstacking there will never be offsets
+    model.dydt = _align_derivative(dydt, scan_count)
+    model.d2yd2t = _align_derivative(d2yd2t, scan_count)
     model.offset = 0
-
-    # Smoothing in kernel shape because only want reliable trends
-    d2yd2t = convolve(dydt, [1., 0., -1.], mode='valid')
-    d2yd2t = convolve(d2yd2t, gauss, mode='valid')
-
-    d2_offset = int((model.times.size - d2yd2t.size) / 2)
-    model.d2yd2t = np.ma.masked_invalid(np.hstack((
-        [d2yd2t[0] for _ in range(d2_offset)],
-        d2yd2t,
-        [d2yd2t[-1] for _ in range(d2_offset)],
-    )))
-    model.d2yd2t = cast(np.ma.MaskedArray, model.d2yd2t)
 
     model.phases = np.ones_like(
         cast(np.ndarray, model.log2_curve),

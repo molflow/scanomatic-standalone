@@ -1,4 +1,5 @@
 import os
+from collections.abc import Sequence
 from typing import Optional
 
 import numpy as np
@@ -205,10 +206,12 @@ def detect_grayscale(
 
 
 def is_valid_grayscale(
-    calibration_target_values: np.ndarray,
-    image_values: np.ndarray,
+    calibration_target_values: Sequence[float] | np.ndarray,
+    image_values: Sequence[float] | np.ndarray,
     pixel_depth: int = 8,
 ) -> bool:
+    image_values = np.asarray(image_values)
+    calibration_target_values = np.asarray(calibration_target_values)
     try:
         fit = np.polyfit(image_values, calibration_target_values, 3)
     except TypeError:

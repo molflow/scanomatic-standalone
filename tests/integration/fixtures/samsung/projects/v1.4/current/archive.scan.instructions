@@ -1,0 +1,50 @@
+{
+  "__MODEL__": "ScanningModel",
+  "__CONTENT__": {
+    "time_between_scans": 20.0,
+    "version": "v1.4",
+    "number_of_scans": 217,
+    "mode": "TPU",
+    "scanner_hardware": "EPSON V700",
+    "scanner": 3,
+    "auxillary_info": {
+      "__MODEL__": "ScanningAuxInfoModel",
+      "__CONTENT__": {
+        "plate_storage": {
+          "__ENUM__": "PLATE_STORAGE",
+          "__CONTENT__": "Fresh"
+        },
+        "culture_source": {
+          "__ENUM__": "CULTURE_SOURCE",
+          "__CONTENT__": "Freezer80"
+        }
+      }
+    },
+    "plate_descriptions": [
+      {
+        "__MODEL__": "PlateDescription",
+        "__CONTENT__": {
+          "index": 0
+        }
+      },
+      {
+        "__MODEL__": "PlateDescription",
+        "__CONTENT__": {
+          "index": 1
+        }
+      },
+      {
+        "__MODEL__": "PlateDescription",
+        "__CONTENT__": {
+          "index": 2
+        }
+      },
+      {
+        "__MODEL__": "PlateDescription",
+        "__CONTENT__": {
+          "index": 3
+        }
+      }
+    ]
+  }
+}

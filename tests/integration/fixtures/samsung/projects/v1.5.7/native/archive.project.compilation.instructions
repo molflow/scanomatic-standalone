@@ -1,0 +1,10 @@
+[archived-project]
+compile_action = Initiate
+start_time = 0.0
+overwrite_pinning_matrices
+fixture_type = Global
+
+[0]
+index = 0
+path = archive_0000_35.9847.tiff
+time_stamp = 35.9847009182

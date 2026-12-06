@@ -92,8 +92,10 @@ Run `uv run --no-sync ty check scanomatic tests` for a local check. The check re
 
 #### System tests
 
+The [Samsung archive samples](tests/integration/fixtures/samsung/) cover historical project settings, instrument fixture geometry, real scan strips and saved numerical results. The Compose suite uploads seven [portrait scans of one plate](tests/integration/fixtures/samsung/growth-series/README.md), compiles the project and checks the growth curves, growth yield and QC flags for two colonies over HTTP. A separate test checks a fixture image's grayscale measurements against the original scan's recorded values.
+
 Run the system suite from the checkout on the Docker host. It requires Python 3.13, uv, Docker Compose 2.24.4 or newer, Firefox and geckodriver, and Chrome and ChromeDriver. Run `uvx --with tox-uv tox -e system` on a desktop or `xvfb-run -a uvx --with tox-uv tox -e system` on a headless Linux host with Xvfb. GitHub Actions also runs the suite on pull requests.
 
-The system test override uses disposable settings and project volumes, a dynamically assigned loopback port, and archived TIFFs. The suite exercises browser navigation and analysis submission, scanner upload validation, backend status, settings updates, and the full upload, compilation, analysis, feature extraction, and QC read path. Integration tests check numerical outputs against fixtures and confirm that queued jobs and priorities reload from disk. Unit tests cover model and API contracts, including the response when the backend is offline.
+The system test override uses disposable settings and project volumes and a dynamically assigned loopback port. The suite also exercises browser navigation and analysis submission, scanner upload validation, backend status and settings updates. Integration tests check numerical outputs against fixtures and confirm that queued jobs and priorities reload from disk. Unit tests cover model and API contracts, including the response when the backend is offline.
 
 For a service split, run these same system tests against the candidate Compose stack. Also validate recovery after an independent backend restart, upgrade and rollback using a copied installation, and scanner detection, power control, and capture on a Linux host with the intended hardware.
