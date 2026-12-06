@@ -1,12 +1,11 @@
 import os
 import time
 from threading import Thread
-from typing import Any, Optional, cast
+from typing import Optional, cast
 
-from scanomatic.io import rpc_client
-from scanomatic.io import paths, sane, scanner_manager
+from scanomatic.io import paths, rpc_client, sane, scanner_manager
 from scanomatic.io.app_config import Config as AppConfig
-from scanomatic.io.jsonizer import dump, loads
+from scanomatic.io.jsonizer import dump, loads_model
 from scanomatic.models.compile_project_model import COMPILE_ACTION, FIXTURE
 from scanomatic.models.factories import compile_project_factory
 from scanomatic.models.rpc_job_models import JOB_TYPE, RPCjobModel
@@ -15,7 +14,7 @@ from scanomatic.models.scanning_model import (
     SCAN_CYCLE,
     SCAN_STEP,
     ScanningModel,
-    ScanningModelEffectorData
+    ScanningModelEffectorData,
 )
 
 from . import proc_effector
@@ -229,8 +228,10 @@ class ScannerEffector(proc_effector.ProcessEffector):
     WAIT_FOR_SCAN_TOLERANCE_FACTOR = 0.5
     WAIT_FOR_NEXT_SCAN = 1.0
 
-    def __init__(self, job):
-        self._scanning_job: ScanningModel = job.content_model
+    def __init__(self, job: RPCjobModel) -> None:
+        if not isinstance(job.content_model, ScanningModel):
+            raise TypeError("Scanner jobs require a scanning model")
+        self._scanning_job = job.content_model
         logging_target = os.path.join(
             self._project_directory,
             paths.Paths().scan_log_file_pattern.format(
@@ -245,8 +246,7 @@ class ScannerEffector(proc_effector.ProcessEffector):
 
         self._specific_statuses['total'] = 'total_images'
         self._specific_statuses['currentImage'] = 'current_image'
-        self._allowed_calls['setup'] = cast(Any, self.setup)
-        self._allowed_calls[JOBS_CALL_SET_USB] = cast(Any, self._set_usb_port)
+        self._allowed_calls[JOBS_CALL_SET_USB] = self._set_usb_port
 
         self._scanning_effector_data = ScanningModelEffectorData(
             compile_project_model=None
@@ -283,10 +283,10 @@ class ScannerEffector(proc_effector.ProcessEffector):
             self._scanning_job.scanner,
             time_left)
 
-    def setup(self, job):
-        job: RPCjobModel = loads(job)
+    def setup(self, job: str) -> None:
+        job_model = loads_model(job, RPCjobModel)
         paths_object = paths.Paths()
-        self._scanning_job.id = job.id or ""
+        self._scanning_job.id = job_model.id or ""
         self._scanning_job.computer = AppConfig().computer_human_name
         self._setup_directory()
 
@@ -520,7 +520,7 @@ class ScannerEffector(proc_effector.ProcessEffector):
         else:
             return SCAN_STEP.NextMinor
 
-    def _update_scan_cycle_step(self, step_action):
+    def _update_scan_cycle_step(self, step_action: SCAN_STEP) -> None:
         if step_action is SCAN_STEP.NextMajor:
             self._scanning_effector_data.current_cycle_step = (
                 cast(
@@ -558,7 +558,7 @@ class ScannerEffector(proc_effector.ProcessEffector):
         elif step_action is not SCAN_STEP.Wait:
             self._scanning_effector_data.current_step_start_time = time.time()
 
-    def _do_wait(self):
+    def _do_wait(self) -> SCAN_STEP:
         if self.current_image is None or self.current_image < 0:
             self._start_time = time.time()
             self._scanning_effector_data.previous_scan_cycle_start = (
@@ -586,7 +586,7 @@ class ScannerEffector(proc_effector.ProcessEffector):
         else:
             return SCAN_STEP.Wait
 
-    def _do_wait_for_usb(self):
+    def _do_wait_for_usb(self) -> SCAN_STEP:
         if self._scanning_effector_data.usb_port:
             self._logger.info(f"Job {self._scanning_job.id} knows its USB")
             if self._scanning_effector_data.warned_scanner_usb:
@@ -610,10 +610,10 @@ class ScannerEffector(proc_effector.ProcessEffector):
             )
             return SCAN_STEP.NextMinor
 
-    def _do_wait_for_scan(self):
+    def _do_wait_for_scan(self) -> SCAN_STEP:
 
         if self._scan_completed:
-            if self._scanning_effector_data.scan_success:
+            if self._scanning_effector_data.scan_success and self.current_image is not None:
                 self._logger.info(
                     "Completed scanning image {0} located {1}".format(
                         self.current_image,
@@ -663,7 +663,7 @@ class ScannerEffector(proc_effector.ProcessEffector):
         scanning_thread = self._scanning_effector_data.scanning_thread
         return bool(scanning_thread and not scanning_thread.is_alive())
 
-    def _do_report_error_scanning(self):
+    def _do_report_error_scanning(self) -> SCAN_STEP:
 
         self._logger.info(
             "Job {0} reports scanning error".format(self._scanning_job.id),
@@ -683,7 +683,7 @@ class ScannerEffector(proc_effector.ProcessEffector):
             )
         return SCAN_STEP.NextMajor
 
-    def _do_report_error_obtaining_scanner(self):
+    def _do_report_error_obtaining_scanner(self) -> SCAN_STEP:
 
         self._logger.error("Server never gave me my scanner.")
         self._do_request_scanner_off()
@@ -699,9 +699,9 @@ class ScannerEffector(proc_effector.ProcessEffector):
 
     def _should_continue_waiting(
         self,
-        max_between_scan_fraction,
-        delta_time=None,
-    ):
+        max_between_scan_fraction: float,
+        delta_time: float | None = None,
+    ) -> bool:
         global SECONDS_PER_MINUTE
 
         if delta_time is None:
@@ -733,9 +733,9 @@ class ScannerEffector(proc_effector.ProcessEffector):
             - self._scanning_effector_data.current_step_start_time
         )
 
-    def _do_verify_image_size(self):
+    def _do_verify_image_size(self) -> SCAN_STEP:
 
-        def get_size_of_last_image():
+        def get_size_of_last_image() -> int:
             try:
                 return os.stat(
                     self._scanning_effector_data.current_image_path,
@@ -801,7 +801,7 @@ class ScannerEffector(proc_effector.ProcessEffector):
         self._scanning_effector_data.known_file_size = largest_known_size
         return SCAN_STEP.NextMinor
 
-    def _removed_current_image(self):
+    def _removed_current_image(self) -> None:
         compile_model = self._scanning_effector_data.compile_project_model
         if compile_model is not None and compile_model.images:
             compile_model.images.pop()
@@ -810,9 +810,9 @@ class ScannerEffector(proc_effector.ProcessEffector):
         except OSError:
             pass
 
-    def _do_verify_discspace(self):
+    def _do_verify_discspace(self) -> SCAN_STEP:
 
-        def get_free_space():
+        def get_free_space() -> int:
 
             try:
                 vfs = os.statvfs(
@@ -845,7 +845,7 @@ class ScannerEffector(proc_effector.ProcessEffector):
 
         return SCAN_STEP.NextMajor
 
-    def _do_report_scanning_soon_done(self):
+    def _do_report_scanning_soon_done(self) -> None:
 
         self._scanning_effector_data.informed_close_to_end = True
         self._mail(
@@ -990,7 +990,7 @@ class ScannerEffector(proc_effector.ProcessEffector):
             )
             return SCAN_STEP.NextMajor
 
-    def _scan_thread(self):
+    def _scan_thread(self) -> None:
         if self._scanner is None:
             self._scanning_effector_data.scan_success = False
             return
@@ -1002,7 +1002,7 @@ class ScannerEffector(proc_effector.ProcessEffector):
             )
         )
 
-    def _setup_directory(self):
+    def _setup_directory(self) -> None:
         os.makedirs(self._project_directory, exist_ok=True)
 
     @property
@@ -1012,14 +1012,14 @@ class ScannerEffector(proc_effector.ProcessEffector):
             self._scanning_job.project_name,
         )
 
-    def _set_usb_port(self, port, scanner_model):
+    def _set_usb_port(self, port: str, scanner_model: str) -> None:
         self._logger.info("Got an usb port '{0}'".format(port))
         self._scanning_effector_data.scanner_model = scanner_model
         if scanner_model and self._scanner is not None:
             self._scanner.model = scanner_model
         self._scanning_effector_data.usb_port = port
 
-    def _add_scanned_image(self, index, time_stamp, path):
+    def _add_scanned_image(self, index: int, time_stamp: float, path: str) -> None:
         image_model = compile_project_factory.CompileImageFactory.create(
             index=index,
             time_stamp=time_stamp,

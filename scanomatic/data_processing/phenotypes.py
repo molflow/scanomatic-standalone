@@ -1,14 +1,18 @@
+from __future__ import annotations
+
+from collections.abc import Collection
 from enum import Enum
 from itertools import chain
-from typing import Optional, Union
-from collections.abc import Sequence
+from typing import Union, overload
 
 from scanomatic.data_processing.phases.features import (
     CurvePhaseMetaPhenotypes,
-    VectorPhenotypes
+    VectorPhenotypes,
 )
 
 from .growth_phenotypes import Phenotypes
+
+Phenotype = Phenotypes | CurvePhaseMetaPhenotypes | VectorPhenotypes
 
 
 class PhenotypeDataType(Enum):
@@ -66,17 +70,13 @@ class PhenotypeDataType(Enum):
     Other = 12
     All = 100
 
-    def __call__(
-        self,
-        phenotype: Optional[Union[
-            VectorPhenotypes,
-            Phenotypes,
-            CurvePhaseMetaPhenotypes
-        ]] = None,
-    ) -> Union[
-        bool,
-        Sequence[Union[VectorPhenotypes, Phenotypes, CurvePhaseMetaPhenotypes]]
-    ]:
+    @overload
+    def __call__(self, phenotype: None = None) -> Collection[Phenotype]: ...
+
+    @overload
+    def __call__(self, phenotype: Phenotype) -> bool: ...
+
+    def __call__(self, phenotype: Phenotype | None = None) -> bool | Collection[Phenotype]:
         _vectors = (
             VectorPhenotypes.PhasesClassifications,
             VectorPhenotypes.PhasesPhenotypes,
@@ -186,23 +186,22 @@ class PhenotypeDataType(Enum):
                     )
                 )
 
-            for pheno_type in (
-                Phenotypes,
-                VectorPhenotypes,
-                CurvePhaseMetaPhenotypes,
-            ):
+            for phenotype_class in (Phenotypes, VectorPhenotypes, CurvePhaseMetaPhenotypes):
                 try:
-                    if phenotype in pheno_type or pheno_type[phenotype]:
+                    if phenotype in phenotype_class or phenotype_class[phenotype]:
                         return True
                 except KeyError:
-                    pass
+                    continue
+            return False
+
+        raise ValueError(f"Unknown phenotype category: {self}")
 
     @classmethod
-    def classify(cls, phenotype):
+    def classify(cls, phenotype: Phenotype) -> tuple[PhenotypeDataType, ...]:
         return tuple(t for t in cls if t(phenotype))
 
 
-def infer_phenotype_from_name(name):
+def infer_phenotype_from_name(name: str) -> Phenotype:
     for phenotype_class in (
         Phenotypes,
         CurvePhaseMetaPhenotypes,
@@ -215,7 +214,7 @@ def infer_phenotype_from_name(name):
     raise ValueError("Supplied name '{0}' not a known phenotype".format(name))
 
 
-def get_sort_order(phenotype):
+def get_sort_order(phenotype: Phenotype) -> int:
     """
     :param phenotype: the phenotype name
     """

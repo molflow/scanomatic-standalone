@@ -10,12 +10,13 @@ from scanomatic.data_processing.phases.analysis import (
     assign_linear_phase_phenotypes,
     assign_non_linear_phase_phenotypes,
     get_data_needed_for_segmentation,
-    segment
+    segment,
 )
 from scanomatic.data_processing.phenotyper import Phenotyper
+from scanomatic.models.phases_models import SegmentationModel
 
 
-def build_test_phenotyper():
+def build_test_phenotyper() -> Phenotyper:
 
     np.random.seed(42)
     x_data = np.arange(100) * 1/3.
@@ -46,15 +47,16 @@ def build_test_phenotyper():
     return phenotyper_object
 
 
-def locate_segment_bounds(filt):
+def locate_segment_bounds(filt: np.ndarray) -> tuple[int, int]:
     left, right = _locate_segment(filt)
     assert left is not None
     assert right is not None
-    return left, right
+    return int(left), int(right)
 
 
-def build_model(phenotyper_object, test_curve):
+def build_model(phenotyper_object: Phenotyper, test_curve: int) -> SegmentationModel:
 
+    assert phenotyper_object.smooth_growth_data is not None
     assert phenotyper_object.smooth_growth_data[0][0, 0].size \
         == phenotyper_object.times.size
     assert phenotyper_object.raw_growth_data[0].shape \
@@ -85,7 +87,7 @@ def test_short_series_preserves_fitted_slopes_and_masks_curvature(
 
 # @pytest.mark.skip(
 #     reason='Fails randomly for the intercept though it should not')
-def test_no_growth_only_noise():
+def test_no_growth_only_noise() -> None:
 
     phenotyper_object = build_test_phenotyper()
     model = build_model(phenotyper_object, 4)
@@ -106,11 +108,12 @@ def test_no_growth_only_noise():
     ), "Unexpected intercept"
 
 
-def test_no_data():
+def test_no_data() -> None:
 
     phenotyper_object = build_test_phenotyper()
 
     model = build_model(phenotyper_object, 0)
+    assert model.times is not None
     data = {}
     filt = np.ones_like(model.times, dtype=bool)
     left, right = locate_segment_bounds(filt)
@@ -128,7 +131,7 @@ def test_no_data():
         ), "Got phenotype " + phenotype.name + " without data"
 
 
-def test_locate_segment():
+def test_locate_segment() -> None:
 
     filt = np.ones((20,), dtype=bool)
     left, right = locate_segment_bounds(filt)
@@ -145,11 +148,12 @@ def test_locate_segment():
     assert right - left == filt.sum()
 
 
-def test_assign_common_phase_phenotypes():
+def test_assign_common_phase_phenotypes() -> None:
 
     phenotyper_object = build_test_phenotyper()
 
     model = build_model(phenotyper_object, 1)
+    assert model.times is not None
     data = {}
     filt = np.ones_like(model.times, dtype=bool)
     left, right = locate_segment_bounds(filt)
@@ -168,6 +172,7 @@ def test_assign_common_phase_phenotypes():
     assert data[CurvePhasePhenotypes.PopulationDoublings] == 0
 
     model = build_model(phenotyper_object, 2)
+    assert model.times is not None
     data = {}
     assign_common_phase_phenotypes(data, model, left, right)
 
@@ -184,7 +189,7 @@ def test_assign_common_phase_phenotypes():
     assert data[CurvePhasePhenotypes.PopulationDoublings] > 0
 
 
-def test_assign_linear_phase_phenotypes():
+def test_assign_linear_phase_phenotypes() -> None:
 
     phenotyper_object = build_test_phenotyper()
 
@@ -226,11 +231,12 @@ def test_assign_linear_phase_phenotypes():
     assert data[CurvePhasePhenotypes.LinearModelSlope] > 0
 
 
-def test_assign_non_linear_phase_phenotypes():
+def test_assign_non_linear_phase_phenotypes() -> None:
 
     phenotyper_object = build_test_phenotyper()
 
     model = build_model(phenotyper_object, 3)
+    assert model.times is not None
     data = {}
     filt = np.ones_like(model.times, dtype=bool)
     left, right = locate_segment_bounds(filt)
@@ -251,6 +257,7 @@ def test_assign_non_linear_phase_phenotypes():
     assert data[CurvePhasePhenotypes.AsymptoteAngle] > 0
 
     model = build_model(phenotyper_object, 5)
+    assert model.times is not None
     data = {}
     filt = np.ones_like(model.times, dtype=bool)
     left, right = locate_segment_bounds(filt)
@@ -271,11 +278,12 @@ def test_assign_non_linear_phase_phenotypes():
     assert data[CurvePhasePhenotypes.AsymptoteAngle] < 0
 
 
-def test_using_filter_for_phase_phenotypes_correctly():
+def test_using_filter_for_phase_phenotypes_correctly() -> None:
 
     phenotyper_object = build_test_phenotyper()
 
     model = build_model(phenotyper_object, 1)
+    assert model.times is not None
     data = {}
     filt = np.ones_like(model.times, dtype=bool)
     left, right = locate_segment_bounds(filt)
@@ -332,13 +340,14 @@ def test_using_filter_for_phase_phenotypes_correctly():
     ), "Error in duration"
 
 
-def test_phases_are_chronological_and_not_overlapping():
+def test_phases_are_chronological_and_not_overlapping() -> None:
 
     phenotyper_object = build_test_phenotyper()
 
     for i in range(phenotyper_object.number_of_curves):
 
         model = build_model(phenotyper_object, i)
+        assert model.times is not None
 
         for _ in segment(model, DEFAULT_THRESHOLDS):
 
@@ -346,6 +355,7 @@ def test_phases_are_chronological_and_not_overlapping():
 
         phenotypes = _phenotype_phases(model, 5)
 
+        assert model.phases is not None
         assert (
             len(model.times) == len(model.phases)
         ), f"Inconsistency in number of phase positions for curve {i}"
@@ -368,7 +378,7 @@ def test_phases_are_chronological_and_not_overlapping():
             ends[:-1] - starts[1:] > 0), f"Overlapping phases for curve {i}"
 
 
-def test_segments():
+def test_segments() -> None:
 
     phenotyper_object = build_test_phenotyper()
 

@@ -1,6 +1,6 @@
 from collections.abc import Iterator
 from enum import Enum, auto
-from typing import Literal, Optional, Type, Union, cast
+from typing import Literal, Optional, Type, Union
 
 from scanomatic.generics.model import Model
 from scanomatic.models.factories.factory_lookup import get_factory
@@ -47,7 +47,10 @@ def _get_validation_results(model: Model) -> ValidationResults:
                 yield _produce_validation_error(fields, k)
         else:
             if len(sub_validation) == 2:
-                outer_type, leaf_type = cast(tuple[Type, Type], sub_validation)
+                outer_type, leaf_type = sub_validation
+                if not isinstance(outer_type, type):
+                    yield _produce_validation_error(fields, k)
+                    continue
                 # Model constructors may normalize tuple-backed sequences to
                 # list, so accept list where tuple is declared.
                 is_compatible_sequence = (

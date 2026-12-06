@@ -1,12 +1,14 @@
 import glob
 import os
 import re
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
+from pathlib import Path
 
 import numpy as np
-from matplotlib import pyplot as plt  # type: ignore
+from matplotlib import pyplot as plt
+from matplotlib.figure import Figure
 
-from scanomatic.io.jsonizer import load
+from scanomatic.io.jsonizer import load_models
 from scanomatic.io.movie_writer import MovieWriter
 from scanomatic.models.compile_project_model import CompileImageAnalysisModel
 
@@ -14,21 +16,18 @@ _img_pattern = re.compile(r".*_[0-9]{4}_[0-9.]+\.tiff$")
 _time_pattern = re.compile(r'[0-9]+\.[0-9]*')
 
 
-def _input_validate(f):
-    def wrapped(*args, **kwargs):
-        if len(args) > 0:
-            if isinstance(args[0], str):
-                args = list(args)
-                args[0] = load(args[0])
-        return f(*args, **kwargs)
-
-    return wrapped
+def _load_compilation(
+    source: Sequence[CompileImageAnalysisModel] | str,
+) -> Sequence[CompileImageAnalysisModel]:
+    if isinstance(source, str):
+        return load_models(source, CompileImageAnalysisModel)
+    return source
 
 
 def simulate_positioning(
-    project_compilation: list[CompileImageAnalysisModel],
+    project_compilation: Sequence[CompileImageAnalysisModel],
     positioning: str,
-):
+) -> np.ndarray:
     assert positioning in (
         'detected', 'probable', 'one-time',
     ), "Not understood positioning mode"
@@ -44,43 +43,44 @@ def simulate_positioning(
     return positions
 
 
-@_input_validate
 def get_grayscale_variability(
-    project_compilation: Sequence[CompileImageAnalysisModel],
-):
+    project_compilation: Sequence[CompileImageAnalysisModel] | str,
+) -> np.ndarray:
+    project_compilation = _load_compilation(project_compilation)
     data = np.array([
         i.fixture.grayscale.section_values for i in project_compilation
     ])
     return np.var(data, axis=0) / np.mean(data, axis=0)
 
 
-@_input_validate
 def get_grayscale_outlier_images(
-    project_compilation: list[CompileImageAnalysisModel],
-    max_distance=3.0,
-    only_image_indices=False,
-):
-    data = np.array([
-        image.fixture.grayscale.section_values for image in project_compilation
-    ])
+    project_compilation: Sequence[CompileImageAnalysisModel] | str,
+    max_distance: float = 3.0,
+    only_image_indices: bool = False,
+) -> list[int | CompileImageAnalysisModel]:
+    project_compilation = _load_compilation(project_compilation)
+    indices = _grayscale_outlier_indices(project_compilation, max_distance)
+    return [i if only_image_indices else project_compilation[i] for i in indices]
+
+
+def _grayscale_outlier_indices(
+    compilation: Sequence[CompileImageAnalysisModel], max_distance: float
+) -> list[int]:
+    data = np.array([image.fixture.grayscale.section_values for image in compilation])
     norm = np.median(data, axis=0)
     sq_distances = np.sum((data - norm) ** 2, axis=1)
     threshold = max_distance ** 2 * np.median(sq_distances)
-    return [
-        (i if only_image_indices else image)
-        for i, image in enumerate(project_compilation)
-        if sq_distances[i] > threshold
-    ]
+    return [i for i, dist in enumerate(sq_distances) if dist > threshold]
 
 
-@_input_validate
 def plot_grayscale_histogram(
-    project_compilation: list[CompileImageAnalysisModel],
-    mark_outliers=True,
-    max_distance=3.0,
-    save_target=None,
-):
+    project_compilation: Sequence[CompileImageAnalysisModel] | str,
+    mark_outliers: bool = True,
+    max_distance: float = 3.0,
+    save_target: str | Path | None = None,
+) -> Figure:
 
+    project_compilation = _load_compilation(project_compilation)
     data = [
         image.fixture.grayscale.section_values
         for image in project_compilation
@@ -89,13 +89,7 @@ def plot_grayscale_histogram(
     empty = np.zeros((length,), dtype=float) * np.inf
     data = [empty if d is None else d for d in data]
     data = np.array(data)
-    if mark_outliers:
-        outliers = get_grayscale_outlier_images(
-            project_compilation,
-            max_distance,
-        ) if mark_outliers else []
-    else:
-        outliers = None
+    outliers = _grayscale_outlier_indices(project_compilation, max_distance) if mark_outliers else []
     f = plt.figure()
     f.clf()
     ax = f.gca()
@@ -112,9 +106,10 @@ def plot_grayscale_histogram(
     if outliers:
         segments = data.shape[1]
         for outlier in outliers:
+            image_index = project_compilation[outlier].image.index
             ax.annotate(
-                outlier.image.index,
-                (segments, outlier.image.index),
+                str(image_index),
+                (segments, image_index),
                 color='k',
             )
         ax.set_xlim(0, segments)
@@ -124,17 +119,17 @@ def plot_grayscale_histogram(
     return f
 
 
-@_input_validate
 def animate_marker_positions(
-    project_compilation: list[CompileImageAnalysisModel],
-    fig=None,
-    slice_size=201,
-    positioning='detected',
-    save_target="marker_positions.avi",
-    title="Position markers",
-    comment="",
-    fps=12,
-):
+    project_compilation: Sequence[CompileImageAnalysisModel] | str,
+    fig: Figure | None = None,
+    slice_size: int = 201,
+    positioning: str = 'detected',
+    save_target: str | Path = "marker_positions.avi",
+    title: str = "Position markers",
+    comment: str = "",
+    fps: int = 12,
+) -> Figure:
+    project_compilation = _load_compilation(project_compilation)
     assert slice_size % 2 == 1, "Slice size may not be even"
     positions = simulate_positioning(project_compilation, positioning)
 
@@ -150,21 +145,23 @@ def animate_marker_positions(
 
     fig.clf()
 
-    images = [None for _ in range(positions.shape[-1])]
-    half_slice_size = np.floor(slice_size / 2.0)
+    images = []
+    num_markers = positions.shape[-1]
+    half_slice_size = slice_size // 2
 
-    for idx in range(len(images)):
-        ax = fig.add_subplot(len(images), 1, idx + 1)
-        images[idx] = ax.imshow(
+    for idx in range(num_markers):
+        ax = fig.add_subplot(num_markers, 1, idx + 1)
+        images.append(ax.imshow(
             np.zeros((slice_size, slice_size), dtype=float),
-            cmap=plt.cm.gray,
+            cmap=plt.get_cmap("gray"),
             vmin=0,
             vmax=255
-        )
+        ))
         ax.axvline(half_slice_size, color='c')
         ax.axhline(half_slice_size, color='c')
 
-    def make_cutout(img, pos_y, pos_x):
+    def make_cutout(img: np.ndarray, pos_y: int, pos_x: int) -> np.ndarray:
+        pos_y, pos_x = round(pos_y), round(pos_x)
         cutout = np.zeros((slice_size, slice_size), dtype=float) * np.nan
         cutout[
             abs(min(pos_x - half_slice_size, 0)):
@@ -180,25 +177,11 @@ def animate_marker_positions(
         return cutout
 
     @MovieWriter(save_target, title=title, comment=comment, fps=fps, fig=fig)
-    def _animate():
-        data = [None for _ in range(positions.shape[0])]
-
-        for index in range(positions.shape[0]):
-
-            if data[index] is None:
-
-                image = plt.imread(paths[index])
-                data[index] = []
-                for im_index, im in enumerate(images):
-                    im_slice = make_cutout(
-                        image,
-                        *positions[index, :, im_index],
-                    )
-                    im.set_data(im_slice)
-                    data[index].append(im_slice)
-            else:
-                for im_index, im in enumerate(images):
-                    im.set_data(data[index][im_index])
+    def _animate() -> Iterator[None]:
+        for index, path in enumerate(paths):
+            image = plt.imread(path)
+            for im_index, im in enumerate(images):
+                im.set_data(make_cutout(image, *positions[index, :, im_index]))
 
             fig.axes[0].set_title("Time {0}".format(index))
             yield
@@ -208,18 +191,20 @@ def animate_marker_positions(
     return fig
 
 
-@_input_validate
 def get_irregular_intervals(
-    project_compilation: list[CompileImageAnalysisModel],
-    max_deviation=0.05,
-):
+    project_compilation: Sequence[CompileImageAnalysisModel] | str,
+    max_deviation: float = 0.05,
+) -> tuple[tuple[int, float], ...]:
+    project_compilation = _load_compilation(project_compilation)
     return _get_irregular_intervals(
         [i.image.time_stamp for i in project_compilation],
         max_deviation,
     )
 
 
-def get_irregular_intervals_from_file_names(directory, max_deviation=0.05):
+def get_irregular_intervals_from_file_names(
+    directory: str, max_deviation: float = 0.05
+) -> tuple[tuple[int, float], ...]:
     images = [
         float(_time_pattern.findall(f)[-1])
         for f in sorted(glob.glob(os.path.join(directory, "*.tiff")))
@@ -228,18 +213,20 @@ def get_irregular_intervals_from_file_names(directory, max_deviation=0.05):
     return _get_irregular_intervals(images, max_deviation)
 
 
-def _get_irregular_intervals(data, max_deviation):
+def _get_irregular_intervals(
+    data: Sequence[float], max_deviation: float
+) -> tuple[tuple[int, float], ...]:
     diff = np.diff(data)
     norm = np.abs(np.median(diff))
     irregulars = np.where(np.abs(1 - diff / norm) > max_deviation)[0]
     return tuple((i + 1, diff[i]) for i in irregulars)
 
 
-@_input_validate
 def plot_positional_markers(
-    project_compilation: list[CompileImageAnalysisModel],
-    save_target=None
-):
+    project_compilation: Sequence[CompileImageAnalysisModel] | str,
+    save_target: str | Path | None = None,
+) -> Figure:
+    project_compilation = _load_compilation(project_compilation)
     data = _get_marker_sorted_data(project_compilation)
     shape = np.max(
         [image.fixture.shape for image in project_compilation],
@@ -254,7 +241,7 @@ def plot_positional_markers(
         ax.plot(x, y, 'x')
     for i in range(data.shape[2])[:3]:
         ax.annotate(
-            i + 1,
+            str(i + 1),
             (data[:, 0, i].mean(), data[:, 1, i].mean()),
             textcoords='offset points',
             xytext=(10, -5),
@@ -297,31 +284,36 @@ def plot_positional_markers(
     return f
 
 
-@_input_validate
-def get_positional_markers_variability(project_compilation):
+def get_positional_markers_variability(
+    project_compilation: Sequence[CompileImageAnalysisModel] | str,
+) -> np.ndarray:
+    project_compilation = _load_compilation(project_compilation)
     data = _get_marker_sorted_data(project_compilation)
     return np.var(data, axis=0) / np.median(data, axis=0)
 
 
-@_input_validate
 def get_positional_marker_outlier_images(
-    project_compilation: list[CompileImageAnalysisModel],
-    max_distance=4,
-    only_image_indices=False,
-):
+    project_compilation: Sequence[CompileImageAnalysisModel] | str,
+    max_distance: float = 4,
+    only_image_indices: bool = False,
+) -> np.ndarray | tuple[CompileImageAnalysisModel, ...]:
+    project_compilation = _load_compilation(project_compilation)
+    irregulars = _positional_outlier_indices(project_compilation, max_distance)
+    return irregulars if only_image_indices else tuple(project_compilation[i] for i in irregulars)
+
+
+def _positional_outlier_indices(
+    project_compilation: Sequence[CompileImageAnalysisModel], max_distance: float
+) -> np.ndarray:
     data = _get_marker_sorted_data(project_compilation)
     norm = np.median(data, axis=0)
     sq_distances = np.sum((data - norm) ** 2, axis=(1, 2))
-    irregulars = np.where(sq_distances > max_distance ** 2)[0]
-    return (
-        irregulars if only_image_indices
-        else tuple(project_compilation[i] for i in irregulars)
-    )
+    return np.where(sq_distances > max_distance ** 2)[0]
 
 
 def _get_marker_sorted_data(
-    project_compilation: list[CompileImageAnalysisModel],
-):
+    project_compilation: Sequence[CompileImageAnalysisModel],
+) -> np.ndarray:
     data = np.array([
         (image.fixture.orientation_marks_x, image.fixture.orientation_marks_y)
         for image in project_compilation
@@ -332,24 +324,13 @@ def _get_marker_sorted_data(
     return np.array([d[:, s] for d, s in zip(data, sortorder)])
 
 
-@_input_validate
 def get_images_with_irregularities(
-    project_compilation: list[CompileImageAnalysisModel],
-    only_image_indices=False,
-):
-    data = set(
-        get_grayscale_outlier_images(
-            project_compilation,
-            only_image_indices=only_image_indices,
-        ),
-    ).union(
-        get_positional_marker_outlier_images(
-            project_compilation,
-            only_image_indices=only_image_indices
-        ),
-    )
-
+    project_compilation: Sequence[CompileImageAnalysisModel] | str,
+    only_image_indices: bool = False,
+) -> list[int] | list[CompileImageAnalysisModel]:
+    project_compilation = _load_compilation(project_compilation)
+    indices = set(_grayscale_outlier_indices(project_compilation, 3.0))
+    indices.update(int(i) for i in _positional_outlier_indices(project_compilation, 4))
     if only_image_indices:
-        return sorted(data)
-    else:
-        return sorted(data, key=lambda x: x.image.index)
+        return sorted(indices)
+    return sorted((project_compilation[i] for i in indices), key=lambda image: image.image.index)

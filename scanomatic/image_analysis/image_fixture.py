@@ -1,15 +1,17 @@
+from __future__ import annotations
+
+from collections.abc import Sequence
 from typing import Optional
 
 import numpy as np
-from scipy.ndimage import center_of_mass  # type: ignore
-from scipy.signal import fftconvolve  # type: ignore
+from scipy.ndimage import center_of_mass
+from scipy.signal import fftconvolve
 
 from scanomatic.io.logger import get_logger
 
 from . import image_basics
-from .image_basics import load_image_to_numpy
 from .exceptions import FixtureImageError
-
+from .image_basics import load_image_to_numpy
 
 _logger = get_logger("Resource Image Analysis")
 
@@ -20,7 +22,7 @@ class FixtureImage:
         image: np.ndarray,
         pattern_image: np.ndarray,
         scale: float,
-    ):
+    ) -> None:
         self._img = image
         self._pattern_img = pattern_image
         self._transformed = False
@@ -111,9 +113,9 @@ class FixtureImage:
 
     @staticmethod
     def get_hit_refined(
-        local_hit,
-        conv_img,
-        coordinates=None,
+        local_hit: tuple[int, int] | np.ndarray,
+        conv_img: np.ndarray,
+        coordinates: dict[str, int] | None = None,
         gaussian_weight_size_fraction: float = 2.0,
     ) -> tuple[int, int]:
         """
@@ -129,7 +131,9 @@ class FixtureImage:
         :return: refined hit
         """
 
-        def make_2d_guass_filter(size, fwhm, center):
+        def make_2d_guass_filter(
+            size: int, fwhm: float, center: Sequence[float] | np.ndarray
+        ) -> np.ndarray:
             """ Make a square gaussian kernel.
 
             size is the length of a side of the square
@@ -137,7 +141,7 @@ class FixtureImage:
             can be thought of as an effective radius.
             """
 
-            x = np.arange(0, size, 1, float)
+            x = np.arange(size, dtype=float)
             y = x[:, np.newaxis]
 
             x0 = center[1]

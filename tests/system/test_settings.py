@@ -5,7 +5,7 @@ import requests
 from tests.system.http import HTTP_TIMEOUT
 
 
-def test_saved_settings_are_rendered_by_the_ui(scanomatic):
+def test_saved_settings_are_rendered_by_the_ui(scanomatic: str) -> None:
     computer_name = 'Scan-o-Matic system test'
     response = requests.post(
         scanomatic + '/api/settings',

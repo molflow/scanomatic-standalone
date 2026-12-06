@@ -1,9 +1,11 @@
 import glob
 import os
+from collections.abc import Mapping
 from itertools import chain, product
 from urllib.parse import unquote
 
-from flask import jsonify, request
+from flask import Flask, Response, jsonify, request
+from pydantic import BaseModel, ValidationError
 
 from scanomatic.data_processing.project import path_has_saved_project_state
 from scanomatic.io.app_config import Config
@@ -16,11 +18,12 @@ from .general import convert_url_to_path, json_response, serve_zip_file
 _logger = get_logger("Tools API")
 
 
-def valid_range(settings) -> bool:
-    return 'min' in settings and 'max' in settings
+class SelectionRange(BaseModel):
+    min: int
+    max: int
 
 
-def add_routes(app):
+def add_routes(app: Flask) -> None:
     """
 
     Args:
@@ -30,7 +33,7 @@ def add_routes(app):
     @app.route("/api/tools/system_logs")
     @app.route("/api/tools/system_logs/<what>/<detail>")
     @app.route("/api/tools/system_logs/<what>")
-    def system_log_view(what=None, detail=None):
+    def system_log_view(what: str | None = None, detail: str | None = None) -> Response:
 
         base_url = "/api/tools/system_logs"
         if what == 'server':
@@ -76,7 +79,9 @@ def add_routes(app):
     @app.route(
         "/api/tools/logs/<filter_status>/<int:start_at>/<int:n_records>/<path:project>",  # noqa: E501
     )
-    def log_view(project='', filter_status=None, n_records=-1, start_at=0):
+    def log_view(
+        project: str = '', filter_status: str | None = None, n_records: int = -1, start_at: int = 0
+    ) -> Response:
         # base_url = "/api/tools/logs"
         path = convert_url_to_path(project)
         if n_records == 0:
@@ -104,7 +109,7 @@ def add_routes(app):
 
     @app.route("/api/tools/selection", methods=['POST'])
     @app.route("/api/tools/selection/<operation>", methods=['POST'])
-    def tools_create_selection(operation='rect'):
+    def tools_create_selection(operation: str = 'rect') -> Response:
         """Converts selection ranges to api-understood selections.
 
         _Note_ that the range-boundary uses inclusive min and
@@ -131,43 +136,32 @@ def add_routes(app):
         if not data_object:
             data_object = request.values
 
-        if data_object is None or len(data_object) == 0:
+        if not isinstance(data_object, Mapping) or not data_object:
             return jsonify(
                 success=False,
                 reason="No valid json or post is empty",
             )
 
+        ranges: dict[str, range] = {}
+        for key, value in data_object.items():
+            try:
+                bounds = SelectionRange.model_validate(value)
+            except ValidationError:
+                continue
+            ranges[key] = range(bounds.min, bounds.max)
+
         if operation == 'separate':
-            response = {}
-            for key in data_object:
-                settings = data_object.get(key)
-                if valid_range(settings):
-                    response[key] = list(range(
-                        settings['min'],
-                        settings['max'],
-                    ))
-            return jsonify(**response)
+            return jsonify({key: list(values) for key, values in ranges.items()})
 
         elif operation == 'rect':
-            return jsonify(
-                **{
-                    k: v for k, v in zip(
-                        data_object,
-                        zip(*product(*(
-                            range(dv['min'], dv['max'])
-                            for _, dv in data_object.items()
-                            if valid_range(dv)
-                        )))
-                    )
-                },
-            )
+            return jsonify(dict(zip(ranges, zip(*product(*ranges.values())))))
 
         else:
             return jsonify()
 
     @app.route("/api/tools/coordinates", methods=['POST'])
     @app.route("/api/tools/coordinates/<operation>", methods=['POST'])
-    def tools_coordinates(operation='create'):
+    def tools_coordinates(operation: str = 'create') -> Response | tuple[Response, int]:
         """Conversion between coordinates and api selections.
 
         Coordinates are (x, y) positions.
@@ -206,8 +200,10 @@ def add_routes(app):
                     reason=f"No coordinates in {data_object}",
                 )
 
+        return jsonify(success=False, reason=f"Unknown coordinate operation {operation}"), 400
+
     @app.route("/api/tools/debug/data/<path:project>")
-    def _debug_data(project=""):
+    def _debug_data(project: str = "") -> Response:
         """Creates zip of relevant files for a project.
 
         Args:
@@ -364,11 +360,11 @@ def add_routes(app):
         "/api/tools/path/<command>/<path:sub_path>",
         methods=['get', 'post'],
     )
-    def _experiment_commands(command=None, sub_path=""):
+    def _experiment_commands(command: str | None = None, sub_path: str = "") -> Response:
         if command is None:
             command = 'root'
 
-        sub_path = unquote(sub_path).split("/")
+        parts = unquote(sub_path).split("/")
         try:
             is_directory = bool(request.values.get(
                 'isDirectory',
@@ -388,7 +384,7 @@ def add_routes(app):
 
         if not all(
             safe_directory_name(name)
-            for name in sub_path[:None if is_directory else -1]
+            for name in parts[:None if is_directory else -1]
         ):
             return jsonify(
                 path=Config().paths.projects_root,
@@ -399,8 +395,8 @@ def add_routes(app):
         if command == 'root':
             suffix = request.values.get('suffix', default="")
             root = Config().paths.projects_root
-            path = os.path.abspath(os.path.join(*chain([root], sub_path)))
-            prefix = sub_path[-1] if sub_path else ""
+            path = os.path.abspath(os.path.join(*chain([root], parts)))
+            prefix = parts[-1] if parts else ""
             if prefix == "":
                 path += os.path.sep
 
@@ -469,7 +465,7 @@ def add_routes(app):
                 has_analysis = None
 
             return jsonify(
-                path="/".join(chain([command], sub_path)),
+                path="/".join(chain([command], parts)),
                 valid_parent=valid_parent_directory,
                 reason=reason,
                 suggestions=suggestions,

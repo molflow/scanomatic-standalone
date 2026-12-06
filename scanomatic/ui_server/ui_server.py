@@ -5,8 +5,8 @@ from socket import error
 from threading import Thread
 
 import requests
-from flask import Flask, send_from_directory
-from flask_cors import CORS  # type: ignore
+from flask import Flask, Response, send_from_directory
+from flask_cors import CORS
 
 from scanomatic.io.app_config import Config
 from scanomatic.io.logger import get_logger
@@ -27,7 +27,7 @@ from . import (
     settings_api,
     status_api,
     tools_api,
-    ui_pages
+    ui_pages,
 )
 
 _URL = None
@@ -38,12 +38,15 @@ _LOGGER = get_logger(
 _DEBUG_MODE = None
 
 
-def launch_server(host, port, debug):
+class ScanomaticFlask(Flask):
+    json_encoder = SafeJSONEncoder
+
+
+def launch_server(host: str | None, port: int | None, debug: bool) -> bool:
 
     global _URL, _DEBUG_MODE
     _DEBUG_MODE = debug
-    app = Flask("Scan-o-Matic UI", template_folder=Paths().ui_templates)
-    app.json_encoder = SafeJSONEncoder
+    app = ScanomaticFlask("Scan-o-Matic UI", template_folder=Paths().ui_templates)
     app.config['scanstore'] = ScanStore(Config().paths.projects_root)
 
     rpc_client = get_client()
@@ -111,7 +114,7 @@ def launch_server(host, port, debug):
     return True
 
 
-def add_resource_routes(app):
+def add_resource_routes(app: Flask) -> None:
     """
 
     :param app: The flask webb app
@@ -120,26 +123,23 @@ def add_resource_routes(app):
     """
 
     @app.route("/images/<image_name>")
-    def _image_base(image_name=None):
-        if image_name:
-            return send_from_directory(Paths().images, image_name)
+    def _image_base(image_name: str) -> Response:
+        return send_from_directory(Paths().images, image_name)
 
     @app.route("/style/<style>")
-    def _css_base(style=None):
-        if style:
-            return send_from_directory(Paths().ui_css, style)
+    def _css_base(style: str) -> Response:
+        return send_from_directory(Paths().ui_css, style)
 
     @app.route("/js/<js>")
-    def _js_base(js=None):
-        if js:
-            return send_from_directory(Paths().ui_js, js)
+    def _js_base(js: str) -> Response:
+        return send_from_directory(Paths().ui_js, js)
 
     @app.route("/js/<group>/<js>")
-    def _js_external(group, js):
+    def _js_external(group: str, js: str) -> Response:
         return send_from_directory(os.path.join(Paths().ui_js, group), js)
 
 
-def launch_webbrowser(delay=0.0) -> None:
+def launch_webbrowser(delay: float = 0.0) -> None:
     if delay:
         _LOGGER.info(f"Will open webbrowser in {delay} s")
         time.sleep(delay)
@@ -150,7 +150,7 @@ def launch_webbrowser(delay=0.0) -> None:
         _LOGGER.error("No server launched")
 
 
-def launch(host, port, debug, open_browser_url=True) -> None:
+def launch(host: str | None, port: int | None, debug: bool, open_browser_url: bool = True) -> None:
     if open_browser_url:
         _LOGGER.info("Getting ready to open browser")
         Thread(target=launch_webbrowser, kwargs={"delay": 2}).start()

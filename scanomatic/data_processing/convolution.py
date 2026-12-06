@@ -1,11 +1,13 @@
+from __future__ import annotations
+
+from collections.abc import Callable, Iterator
 from enum import Enum
 from logging import Logger
-from typing import Any, Optional
-from collections.abc import Callable
+from typing import Optional
 
 import numpy as np
 import numpy.typing as npt
-from scipy.stats import norm  # type: ignore
+from scipy.stats import norm
 
 
 class EdgeCondition(Enum):
@@ -22,7 +24,7 @@ def edge_condition(
     arr: np.ndarray,
     mode: EdgeCondition = EdgeCondition.Reflect,
     kernel_size: int = 3,
-):
+) -> Iterator[np.ndarray]:
     if not kernel_size % 2 == 1:
         raise ValueError("Only odd-size kernels supported")
 
@@ -92,7 +94,7 @@ def time_based_gaussian_weighted_mean(
     data: np.ndarray,
     time: np.ndarray,
     sigma: float = 1,
-):
+) -> float:
     center = (time.size - time.size % 2) // 2
     delta_time = np.abs(time - time[center])
     kernel = norm.pdf(delta_time, loc=0, scale=sigma)
@@ -108,9 +110,9 @@ def merge_convolve(
     arr2: np.ndarray,
     edge_condition_mode: EdgeCondition = EdgeCondition.Reflect,
     kernel_size: int = 5,
-    func: Callable = time_based_gaussian_weighted_mean,
-    func_kwargs: Optional[dict[str, Any]] = None,
-):
+    func: Callable[..., float] = time_based_gaussian_weighted_mean,
+    func_kwargs: Optional[dict[str, float]] = None,
+) -> tuple[float, ...]:
     if not func_kwargs:
         func_kwargs = {}
 
@@ -132,7 +134,7 @@ def get_edge_condition_timed_filter(
     times: np.ndarray,
     half_window: float,
     edge_condition: EdgeCondition,
-):
+) -> tuple[FilterArray, FilterArray]:
     left = times < (times[0] + half_window)
     right = times > (times[-1] - half_window)
 
@@ -151,7 +153,7 @@ def filter_edge_condition(
     mode: EdgeCondition,
     extrapolate_values: bool = False,
     logger: Optional[Logger] = None,
-):
+) -> np.ndarray:
     if mode is EdgeCondition.Valid:
         return y
     elif mode is EdgeCondition.Symmetric or mode is EdgeCondition.Reflect:

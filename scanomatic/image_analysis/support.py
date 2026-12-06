@@ -1,7 +1,10 @@
+from __future__ import annotations
+
 import os
 import sys
 import time
-from typing import Optional
+from collections.abc import Sequence
+from typing import Literal, Optional, TypedDict, Unpack
 
 import numpy as np
 from PIL import Image
@@ -11,7 +14,15 @@ from scanomatic.io.logger import get_logger
 _logger = get_logger("Resource Analysis Support")
 
 
-def save_image_as_png(from_path, **kwargs):
+class PngSaveOptions(TypedDict, total=False):
+    format: str | None
+    save_all: bool
+    bitmap_format: Literal["bmp", "png"]
+    optimize: bool
+    compress_level: int
+
+
+def save_image_as_png(from_path: str, **kwargs: Unpack[PngSaveOptions]) -> None:
 
     file, _ = os.path.splitext(from_path)
     im = Image.open(from_path)
@@ -19,12 +30,7 @@ def save_image_as_png(from_path, **kwargs):
         im.save(os.path.extsep.join((file, "png")), **kwargs)
     except IOError:
         if im.mode == 'I;16':
-            im2 = im.point(lambda i: i * (1. / 256))
-            im2.mode = 'L'
-            data = np.array(
-                im2.getdata(),
-                dtype=np.uint8,
-            ).reshape(im2.size[::-1])
+            data = (np.asarray(im) // 256).astype(np.uint8)
             Image.fromarray(data).save(
                 os.path.extsep.join((file, "png")),
                 **kwargs,
@@ -36,7 +42,7 @@ def save_image_as_png(from_path, **kwargs):
             )
 
 
-def get_first_rotated(A, B):
+def get_first_rotated(A: np.ndarray, B: np.ndarray | tuple[int, ...]) -> np.ndarray:
     """Evaluates if both have the same orientation (lanscape or standing)
     returns the first so it matches the orientation of the second
 
@@ -57,7 +63,7 @@ def get_first_rotated(A, B):
         return A.T
 
 
-def verify_outdata_directory(outdata_directory):
+def verify_outdata_directory(outdata_directory: str) -> str:
     """Verifies that outdata directory exists and if not tries to create
     one. Also corrects path so that it doesn't end with separator"""
 
@@ -82,7 +88,7 @@ def verify_outdata_directory(outdata_directory):
         return outdata_directory
 
 
-def get_pinning_matrices(query, sep=':'):
+def get_pinning_matrices(query: str, sep: str = ':') -> list[tuple[int, int] | None]:
     """The function takes a string and parses it
     for known pinning matrix formats"""
     PINNING_MATRICES = {
@@ -117,7 +123,9 @@ def get_pinning_matrices(query, sep=':'):
     return plates
 
 
-def print_progress_bar(fraction=0.0, size=40, start_time=None):
+def print_progress_bar(
+    fraction: float = 0.0, size: int = 40, start_time: float | None = None
+) -> None:
     """Prints an ascii progress bar"""
     prog_str = "["
     percent = 100 * fraction
@@ -145,16 +153,16 @@ def print_progress_bar(fraction=0.0, size=40, start_time=None):
     sys.stdout.flush()
 
 
-def get_finds_fixture(name, directory=None):
+def get_finds_fixture(name: str, directory: str | None = None) -> bool:
     return True
 
 
 def get_run_will_do_something(
-    suppress_analysis,
-    graph_watch,
-    meta_data,
-    image_dictionaries,
-):
+    suppress_analysis: bool,
+    graph_watch: Sequence[int] | None,
+    meta_data: dict[str, Sequence[tuple[int, int] | None]],
+    image_dictionaries: object,
+) -> bool | None:
     # Verifying sanity of request: Suppression requires watching?
     if suppress_analysis:
         if graph_watch is None or len(graph_watch) == 0:
@@ -183,7 +191,8 @@ def get_run_will_do_something(
             pm = meta_data['Pinning Matrices'][graph_watch[0]]
 
             if (
-                graph_watch[1] >= pm[0]
+                pm is None
+                or graph_watch[1] >= pm[0]
                 or graph_watch[1] < 0
                 or graph_watch[2] >= pm[1]
                 or graph_watch[2] < 0
@@ -210,7 +219,7 @@ class Watch_Graph:
     IM_HEIGHT = -2
     IMAGES = 0
 
-    def __init__(self, watch_id, outdata_directory, nBins=128):
+    def __init__(self, watch_id: Sequence[int], outdata_directory: str, nBins: int = 128) -> None:
         self._watch = watch_id
         self._path = os.path.join(
             outdata_directory,
@@ -226,10 +235,12 @@ class Watch_Graph:
         self._histogramCounts = None
         self._histogramBins = None
 
-    def _save_npy(self):
+    def _save_npy(self) -> None:
+        if self._data is None:
+            raise ValueError("Cannot save image data before adding an image")
         np.save("{0}.npy".format(self._path), self._data)
 
-    def _save_image(self):
+    def _save_image(self) -> None:
         if self._bigIM is None:
             raise ValueError("Trying to save image before building it")
         img = Image.fromarray(
@@ -249,12 +260,14 @@ class Watch_Graph:
         # )
         img.save("{0}.tiff".format(self._path))
 
-    def _save_histograms(self):
+    def _save_histograms(self) -> None:
 
+        if self._histogramCounts is None or self._histogramBins is None:
+            raise ValueError("Cannot save histograms before computing them")
         np.save(self._path + "HistCounts.npy", self._histogramCounts)
         np.save(self._path + "HistBins.npy", self._histogramBins)
 
-    def _build_image(self):
+    def _build_image(self) -> None:
         data = self._data
         if data is None:
             raise ValueError("Cannot build image without data!")
@@ -280,7 +293,7 @@ class Watch_Graph:
             else:
                 self._bigIM = np.r_[curImage, hPadding, self._bigIM]
 
-    def add_image(self, im, detection):
+    def add_image(self, im: np.ndarray | None, detection: np.ndarray | None) -> None:
 
         if im is None or detection is None:
             return
@@ -290,7 +303,7 @@ class Watch_Graph:
         else:
             self._data = np.r_[self._data, composite]
 
-    def finalize(self):
+    def finalize(self) -> None:
 
         self._save_npy()
         self._build_image()

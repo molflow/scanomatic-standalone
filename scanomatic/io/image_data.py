@@ -1,21 +1,57 @@
 import glob
 import os
 import re
-from typing import Optional, Union, cast
+from collections.abc import Iterable, Iterator, Sequence
+from typing import TYPE_CHECKING, Optional, Protocol, TypeVar, Union
 
 import numpy as np
-from scanomatic.io.logger import get_logger
 
 import scanomatic.io.paths as paths
+from scanomatic.io.logger import get_logger
 from scanomatic.io.pickler import safe_load
 from scanomatic.models.analysis_model import (
     COMPARTMENTS,
     MEASURES,
-    AnalysisModel
+    AnalysisFeatures,
+    AnalysisModel,
 )
 from scanomatic.models.compile_project_model import CompileImageAnalysisModel
 
+if TYPE_CHECKING:
+    from scanomatic.image_analysis.grid_cell import CellFeatures
+
+T_co = TypeVar("T_co", covariant=True)
+
+
+class _FeatureView(Protocol[T_co]):
+    """Read-only view accepting features stored in either sets or sequences."""
+
+    @property
+    def shape(self) -> tuple[int, ...]: ...
+
+    @property
+    def index(self) -> int | tuple[int, int] | COMPARTMENTS: ...
+
+    @property
+    def populated_data(self) -> T_co: ...
+
+
+_Plate = _FeatureView[Iterable[AnalysisFeatures["CellFeatures"]]]
+_Frame = _FeatureView[Iterable[_Plate | None]]
+
+
 _SECONDS_PER_HOUR = 60.0 * 60.0
+
+
+def _pack_plates(plates: list[np.ndarray | None]) -> np.ndarray:
+    """Keep homogeneous plates dense, and preserve separate arrays for mixed formats."""
+    try:
+        return np.array(plates)
+    except ValueError:
+        result = np.empty(len(plates), dtype=object)
+        for i, plate in enumerate(plates):
+            result[i] = plate
+        return result
 
 
 class ImageData:
@@ -27,7 +63,7 @@ class ImageData:
     def write_image(
         analysis_model: AnalysisModel,
         image_model: CompileImageAnalysisModel,
-        features,
+        features: _Frame | None,
     ) -> bool:
         if image_model.image is None:
             raise ValueError("Need an image to write!")
@@ -43,7 +79,7 @@ class ImageData:
     def _write_image(
         path: str,
         image_index: int,
-        features,
+        features: _Frame | None,
         output_item: COMPARTMENTS,
         output_value: MEASURES,
     ) -> bool:
@@ -58,7 +94,7 @@ class ImageData:
             return False
 
         number_of_plates = features.shape[0]
-        plates = [None] * number_of_plates
+        plates: list[np.ndarray | None] = [None] * number_of_plates
         ImageData._LOGGER.info(
             "Writing features for {0} plates ({1})".format(
                 number_of_plates,
@@ -66,7 +102,7 @@ class ImageData:
             ),
         )
 
-        for plate_features in features.data:
+        for plate_features in features.populated_data:
             if plate_features is None:
                 continue
 
@@ -76,15 +112,19 @@ class ImageData:
                     plate_features.index
                 ),
             )
+            if not isinstance(plate_features.index, int):
+                raise ValueError(f"Expected a plate number, got {plate_features.index}")
             plates[plate_features.index] = plate
-            for cell_features in plate_features.data:
-                if output_item in cell_features.data:
-                    compartment_features = cell_features.data[output_item]
-                    if output_value in compartment_features.data:
+            for cell_features in plate_features.populated_data:
+                if output_item in cell_features.populated_data:
+                    measurements = cell_features.populated_data[output_item].populated_data
+                    if output_value in measurements:
+                        if not isinstance(cell_features.index, tuple):
+                            raise ValueError(f"Expected a cell coordinate, got {cell_features.index}")
 
                         try:
                             plate[cell_features.index[::-1]] = (
-                                compartment_features.data[output_value]
+                                measurements[output_value]
                             )
                         except IndexError:
 
@@ -113,14 +153,14 @@ class ImageData:
                 len(plates),
             ),
         )
-        np.save(path, plates)
+        np.save(path, _pack_plates(plates))
         return True
 
     @staticmethod
     def write_times(
         analysis_model: AnalysisModel,
         image_model: CompileImageAnalysisModel,
-        overwrite,
+        overwrite: bool,
     ) -> None:
         global _SECONDS_PER_HOUR
         image = image_model.image
@@ -168,7 +208,7 @@ class ImageData:
             return np.array([], dtype=float)
 
     @staticmethod
-    def read_image(path: str):
+    def read_image(path: str) -> np.ndarray | None:
         if os.path.isfile(path):
             return np.load(
                 safe_load(path),
@@ -198,7 +238,7 @@ class ImageData:
         return path_dir, path_basename.format(image_index)
 
     @staticmethod
-    def iter_image_paths(path_pattern):
+    def iter_image_paths(path_pattern: str) -> Iterator[str]:
         return (
             p for p in glob.iglob(os.path.join(
                 *ImageData.directory_path_to_data_path_tuple(path_pattern)
@@ -206,7 +246,7 @@ class ImageData:
         )
 
     @staticmethod
-    def iter_read_images(path: str):
+    def iter_read_images(path: str) -> Iterator[np.ndarray | None]:
         """A generator for reading image data given a directory path.
 
         Args:
@@ -235,58 +275,34 @@ class ImageData:
             yield ImageData.read_image(p)
 
     @staticmethod
-    def convert_per_time_to_per_plate(data: np.ndarray) -> Optional[np.ndarray]:
-        """Conversion method for data per time (scan) as generated by the
-        image analysis to data per plate as used by feature extraction,
-        quality control and user output.
-
-        Args:
-
-            data (iterable):    A numpy array or similar holding data
-                                per time/scan. The elements in data must
-                                be numpy arrays.
-        Returns:
-
-            numpy array.    The data restrucutred to be sorted by plates.
-
-        """
-        if not hasattr(data, "shape"):
-            data = np.array(data)
-
-        try:
-            new_data: list[Optional[list[np.ndarray]]] = [
-                (None if data[0][plate_index] is None else [])
-                for plate_index in range(
-                    max(
-                        scan.shape[0] for scan in data
-                        if isinstance(scan, np.ndarray)
-                    )
-                )
-            ]
-        except ValueError:
+    def convert_per_time_to_per_plate(
+        data: Sequence[np.ndarray] | np.ndarray,
+    ) -> np.ndarray | None:
+        """Group scans into (row, column, time) arrays without dropping time points."""
+        if len(data) == 0:
             ImageData._LOGGER.error("There is no data")
             return None
 
-        for scan in data:
-            for plate_id, plate in enumerate(scan):
-                if plate is None:
-                    continue
-                cast(
-                    list[np.ndarray],
-                    new_data[plate_id],
-                ).append(plate)
-
-        for plate_id, plate in enumerate(new_data):
-            if plate is None:
-                continue
-
-            p = np.array(plate)
-            new_data[plate_id] = np.lib.stride_tricks.as_strided(
-                p,
-                (p.shape[1], p.shape[2], p.shape[0]),
-                (p.strides[1], p.strides[2], p.strides[0]),
-            )
-        return np.array(new_data)
+        plate_count = max(len(scan) for scan in data)
+        plates: list[np.ndarray | None] = []
+        for plate_index in range(plate_count):
+            frames = [
+                scan[plate_index] if plate_index < len(scan) else None
+                for scan in data
+            ]
+            present = [frame for frame in frames if frame is not None]
+            if not present:
+                plates.append(None)
+            elif len(present) == len(frames):
+                plates.append(np.stack(present, axis=-1))
+            else:
+                missing = np.full(
+                    present[0].shape, np.nan, dtype=np.result_type(*present, np.float32),
+                )
+                plates.append(np.stack(
+                    [missing if frame is None else frame for frame in frames], axis=-1,
+                ))
+        return _pack_plates(plates)
 
     @staticmethod
     def read_image_data_and_time(
@@ -332,5 +348,5 @@ class ImageData:
         sort_list = np.array(time_indices).argsort()
         return (
             times[sort_list],
-            ImageData.convert_per_time_to_per_plate(np.array(data)[sort_list])
+            ImageData.convert_per_time_to_per_plate([data[i] for i in sort_list])
         )

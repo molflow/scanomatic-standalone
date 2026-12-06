@@ -1,12 +1,16 @@
 """Resource module for handling basic images operations."""
+from __future__ import annotations
+
 from typing import Optional, Type
 
 import numpy as np
+from numpy.typing import ArrayLike
 from PIL import Image
-from scanomatic.io.logger import get_logger
-from scipy.ndimage import zoom  # type: ignore
+from scipy.ndimage import zoom
 
+from scanomatic.io.logger import get_logger
 from scanomatic.models.analysis_model import IMAGE_ROTATIONS
+
 from .exceptions import LoadImageError
 
 _logger = get_logger("Basic Image Utils")
@@ -81,7 +85,12 @@ def Quick_Scale_To_im(
 
 class Image_Transpose:
 
-    def __init__(self, sourceValues=None, targetValues=None, polyCoeffs=None):
+    def __init__(
+        self,
+        sourceValues: ArrayLike | None = None,
+        targetValues: ArrayLike | None = None,
+        polyCoeffs: ArrayLike | None = None,
+    ) -> None:
 
         self._logger = get_logger("Image Transpose")
         self._source = sourceValues
@@ -92,7 +101,7 @@ class Image_Transpose:
                 self._source is not None):
 
             try:
-                self._polyCoeffs = np.polyfit(self._source, self._target, 3)
+                self._polyCoeffs = np.polyfit(np.asarray(self._source), np.asarray(self._target), 3)
             except Exception as e:
                 self._logger.critical(
                     "Could not produce polynomial from source " +
@@ -120,20 +129,20 @@ class Image_Transpose:
             )
 
     @property
-    def source(self):
+    def source(self) -> ArrayLike | None:
         return self._source
 
     @property
-    def target(self):
+    def target(self) -> ArrayLike | None:
         return self._target
 
     @property
-    def coefficients(self):
+    def coefficients(self) -> ArrayLike | None:
         return self._polyCoeffs
 
     @property
-    def polynomial(self):
+    def polynomial(self) -> np.poly1d:
         return self._poly
 
-    def __call__(self, im):
+    def __call__(self, im: np.ndarray) -> np.ndarray:
         return self._poly(im)

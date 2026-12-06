@@ -1,10 +1,10 @@
+from collections.abc import Callable
 from hashlib import sha256
 from http import HTTPStatus
 from time import monotonic, sleep
 
 import requests
 from pydantic import BaseModel, ConfigDict
-
 
 HTTP_TIMEOUT = 5
 
@@ -18,8 +18,15 @@ class AnalysisInstructions(BaseModel):
 
 
 def post_scan(
-    base_url, project, image, *, index, seconds, digest=None, content_type='image/tiff'
-):
+    base_url: str,
+    project: str,
+    image: bytes,
+    *,
+    index: int,
+    seconds: int,
+    digest: str | None = None,
+    content_type: str = 'image/tiff',
+) -> requests.Response:
     return requests.post(
         base_url + '/api/scans',
         data={
@@ -33,7 +40,13 @@ def post_scan(
     )
 
 
-def wait_for_json(url, ready, *, timeout=60, params=None):
+def wait_for_json(
+    url: str,
+    ready: Callable[[dict[str, object]], bool],
+    *,
+    timeout: float = 60,
+    params: dict[str, int | str] | None = None,
+) -> dict[str, object]:
     deadline = monotonic() + timeout
     last_response = 'No response received'
     while monotonic() < deadline:
@@ -45,6 +58,8 @@ def wait_for_json(url, ready, *, timeout=60, params=None):
             last_response = f'HTTP {response.status_code}: {response.text[:500]}'
             if response.status_code == HTTPStatus.OK:
                 payload = response.json()
+                if not isinstance(payload, dict):
+                    raise AssertionError(f"Expected a JSON object from {url}, got {payload!r}")
                 if ready(payload):
                     return payload
             elif response.status_code != HTTPStatus.SERVICE_UNAVAILABLE:

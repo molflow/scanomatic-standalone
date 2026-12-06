@@ -1,26 +1,31 @@
 import os
+from abc import ABC, abstractmethod
 from multiprocessing import Process
+from multiprocessing.connection import Connection
 from threading import Thread
 from time import sleep
 
 import psutil
-import setproctitle  # type: ignore
+import setproctitle
 
-from abc import ABC, abstractmethod, abstractproperty
 from scanomatic.io.logger import get_logger
+from scanomatic.models.rpc_job_models import RPCjobModel
 from scanomatic.server.proc_effector import (
     ChildPipeEffector,
     ParentPipeEffector,
-    _PipeEffector
+    ProcessEffector,
+    _PipeEffector,
 )
 
 
 class RPCJobInterface(ABC):
-    @abstractproperty
+    @property
+    @abstractmethod
     def pipe(self) -> _PipeEffector:
         raise NotImplementedError()
 
-    @abstractproperty
+    @property
+    @abstractmethod
     def abandoned(self) -> bool:
         raise NotImplementedError()
 
@@ -28,8 +33,9 @@ class RPCJobInterface(ABC):
     def abandon(self) -> None:
         raise NotImplementedError()
 
+    @property
     @abstractmethod
-    def status(self) -> dict:
+    def status(self) -> dict[str, object]:
         raise NotImplementedError()
 
     @abstractmethod
@@ -42,7 +48,7 @@ class RPCJobInterface(ABC):
 
 
 class Fake(RPCJobInterface):
-    def __init__(self, job, parent_pipe):
+    def __init__(self, job: RPCjobModel, parent_pipe: Connection) -> None:
 
         self._job = job
         self._parent_pipe = ParentPipeEffector(parent_pipe)
@@ -60,7 +66,7 @@ class Fake(RPCJobInterface):
         return self._parent_pipe
 
     @property
-    def status(self) -> dict:
+    def status(self) -> dict[str, object]:
         s = self.pipe.status
         if 'id' not in s:
             s['id'] = self._job.id
@@ -85,12 +91,20 @@ class Fake(RPCJobInterface):
         return psutil.pid_exists(self._job.pid)
 
     def update_pid(self) -> None:
-        self._job.pid = self.pipe.status['pid']
+        pid = self.pipe.status['pid']
+        if isinstance(pid, int):
+            self._job.pid = pid
 
 
 class RpcJob(Process, Fake):
 
-    def __init__(self, job, job_effector, parent_pipe, child_pipe):
+    def __init__(
+        self,
+        job: RPCjobModel,
+        job_effector: type[ProcessEffector],
+        parent_pipe: Connection,
+        child_pipe: Connection,
+    ) -> None:
         super(RpcJob, self).__init__()
         self._job = job
         self._job_effector = job_effector
@@ -99,9 +113,9 @@ class RpcJob(Process, Fake):
         self._logger = get_logger("Job {0} Process".format(job.id))
         self._abandoned = False
 
-    def run(self):
+    def run(self) -> None:
 
-        def _communicator():
+        def _communicator() -> None:
 
             while pipe_effector.keepAlive and job_running:
                 pipe_effector.poll()

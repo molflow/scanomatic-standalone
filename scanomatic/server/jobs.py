@@ -1,5 +1,5 @@
 from multiprocessing import Pipe
-from typing import Union, cast
+from typing import Union, overload
 
 import scanomatic.io.paths as paths
 import scanomatic.models.rpc_job_models as rpc_job_models
@@ -10,13 +10,15 @@ import scanomatic.server.rpcjob as rpc_job
 import scanomatic.server.scanning_effector as scanning_effector
 from scanomatic.generics.singleton import SingeltonOneInit
 from scanomatic.io import scanner_manager
-from scanomatic.io.jsonizer import dump, dumps, load, purge
+from scanomatic.io.jsonizer import dump, dumps, load_models, purge
 from scanomatic.io.logger import get_logger
 from scanomatic.models.factories.rpc_job_factory import RPC_Job_Model_Factory
+from scanomatic.models.scanning_model import ScanningModel
+from scanomatic.server.proc_effector import ProcessEffector
 
 
 class Jobs(SingeltonOneInit):
-    def __one_init__(self):
+    def __one_init__(self) -> None:
 
         self._logger = get_logger("Jobs Handler")
         self._paths = paths.Paths()
@@ -42,16 +44,21 @@ class Jobs(SingeltonOneInit):
 
         return key in self._jobs
 
-    def __getitem__(self, key):
+    @overload
+    def __getitem__(self, key: str) -> rpc_job_models.RPCjobModel | None: ...
 
-        if key in self._jobs:
-            return self._jobs[key]
+    @overload
+    def __getitem__(self, key: rpc_job_models.RPCjobModel) -> rpc_job.RPCJobInterface | None: ...
+
+    def __getitem__(
+        self, key: str | rpc_job_models.RPCjobModel
+    ) -> rpc_job_models.RPCjobModel | rpc_job.RPCJobInterface | None:
+        if isinstance(key, rpc_job_models.RPCjobModel):
+            return self._jobs.get(key)
 
         for job in self._jobs:
             if job.id == key:
                 return job
-            else:
-                self._logger.info("{0}!={1}".format(job.id, key))
 
         self._logger.warning("Unknown job {0} requested".format(key))
         return None
@@ -89,11 +96,11 @@ class Jobs(SingeltonOneInit):
         ]
 
     @property
-    def active_jobs(self):
+    def active_jobs(self) -> list[rpc_job_models.RPCjobModel]:
         return list(self._jobs.keys())
 
     @property
-    def status(self):
+    def status(self) -> list[dict[str, object]]:
         return self._statuses
 
     @property
@@ -105,11 +112,11 @@ class Jobs(SingeltonOneInit):
         return False
 
     @property
-    def force_stop(self):
+    def force_stop(self) -> bool:
         return self._forcingStop
 
     @force_stop.setter
-    def force_stop(self, value):
+    def force_stop(self, value: bool) -> None:
         if value is True:
             self._forcingStop = True
             for job in self._jobs:
@@ -122,17 +129,13 @@ class Jobs(SingeltonOneInit):
 
         self._forcingStop = value
 
-    def _load_from_file(self):
-        jobs = load(self._paths.rpc_jobs)
-        for job in cast(
-            list[rpc_job_models.RPCjobModel],
-            [] if jobs is None else jobs
-        ):
+    def _load_from_file(self) -> None:
+        for job in load_models(self._paths.rpc_jobs, rpc_job_models.RPCjobModel):
             if job and job.content_model:
                 _, parent_pipe = Pipe()
                 self._jobs[job] = rpc_job.Fake(job, parent_pipe)
 
-    def sync(self):
+    def sync(self) -> None:
         self._logger.debug("Syncing jobs")
         statuses = []
         jobs = list(self._jobs.keys())
@@ -150,7 +153,7 @@ class Jobs(SingeltonOneInit):
 
         self._statuses = statuses
 
-    def handle_scanners(self):
+    def handle_scanners(self) -> None:
 
         if not self._scanner_manager.connected_to_scanners:
             return
@@ -158,8 +161,11 @@ class Jobs(SingeltonOneInit):
         self._scanner_manager.update()
 
         for scanner in self._scanner_manager.non_reported_usbs:
-            if scanner.owner in self and scanner.usb:
-                self._jobs[scanner.owner].pipe.send(
+            if scanner.owner is None or not scanner.owner.id:
+                continue
+            job = self[scanner.owner.id]
+            if job is not None and scanner.usb:
+                self._jobs[job].pipe.send(
                     scanning_effector.JOBS_CALL_SET_USB,
                     scanner.usb,
                     scanner.model
@@ -205,12 +211,14 @@ class Jobs(SingeltonOneInit):
             )
             return True
 
-        if (
-            not self._scanner_manager.connected_to_scanners
-            and job.type == rpc_job_models.JOB_TYPE.Scan
-        ):
-            self._logger.error("Scanners aren't ready, job request dropped")
-            return True
+        if job.type is rpc_job_models.JOB_TYPE.Scan:
+            if not self._scanner_manager.connected_to_scanners:
+                self._logger.error("Scanners aren't ready, job request dropped")
+                return True
+            if not isinstance(job.content_model, ScanningModel) or not job.id:
+                self._logger.error("Scan job requires scan instructions and a job ID")
+                return True
+            job.content_model.id = job.id
 
         parent_pipe, child_pipe = Pipe()
         job_process = rpc_job.RpcJob(
@@ -230,7 +238,7 @@ class Jobs(SingeltonOneInit):
         self,
         job_process: rpc_job.RpcJob,
         job: rpc_job_models.RPCjobModel,
-    ):
+    ) -> None:
         self._jobs[job] = job_process
         job.status = rpc_job_models.JOB_STATUS.Running
         dump([j for j in self._jobs], self._paths.rpc_jobs)
@@ -245,19 +253,18 @@ class Jobs(SingeltonOneInit):
         job.pid = job_process.pid
         if job.type is rpc_job_models.JOB_TYPE.Scan:
             self._add_scanner_operations_to_job(job_process)
-            job.content_model.id = job.id
 
         job_process.pipe.send(
             'setup',
             dumps(job),
         )
 
-    def _add_scanner_operations_to_job(self, job_process: rpc_job.RpcJob):
+    def _add_scanner_operations_to_job(self, job_process: rpc_job.RpcJob) -> None:
         job_process.pipe.add_allowed_calls(
             self._scanner_manager.subprocess_operations,
         )
 
-    def _get_job_effector(self, job: rpc_job_models.RPCjobModel):
+    def _get_job_effector(self, job: rpc_job_models.RPCjobModel) -> type[ProcessEffector] | None:
         """SELECTS EFFECTOR BASED ON TYPE"""
         if job.type is rpc_job_models.JOB_TYPE.Features:
             return phenotype_effector.PhenotypeExtractionEffector

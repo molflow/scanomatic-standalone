@@ -2,23 +2,27 @@
 
 http://matplotlib.org/examples/animation/moviewriter.html
 """
+import time
+from collections.abc import Callable, Iterable, Iterator
+from os import PathLike
 
 import numpy as np
-import time
+from matplotlib.figure import Figure
+
 from scanomatic.generics.purge_importing import ExpiringModule
 
 
 class MovieWriter:
     def __init__(
         self,
-        target,
+        target: str | PathLike[str],
         title: str = 'Animation Plotting',
         artist: str = 'Scan-o-Matic',
         comment: str = '',
         fps: int = 15,
         dpi: int = 100,
-        fig=None,
-    ):
+        fig: Figure | None = None,
+    ) -> None:
         """Generic movie writer for plotting functions
 
         :param target: Where to save the movie
@@ -55,8 +59,8 @@ class MovieWriter:
         self._fps = fps
         self._fig = fig
 
-    def __call__(self, drawing_function):
-        def wrapped(*args, **kwargs):
+    def __call__(self, drawing_function: Callable[..., Iterable[object]]) -> Callable[..., None]:
+        def wrapped(*args: object, **kwargs: object) -> None:
             start_time = time.time()
             print("Starting animation")
 
@@ -127,7 +131,7 @@ class MovieWriter:
 
 
 @MovieWriter("demo_film.avi")
-def demo_plot_method(fig, length=50):
+def demo_plot_method(fig: Figure, length: int = 50) -> Iterator[None]:
 
     ax = fig.gca()
     im = ax.imshow(
@@ -138,6 +142,6 @@ def demo_plot_method(fig, length=50):
     )
 
     for i in range(length):
-        ax.set_title(i)
+        ax.set_title(str(i))
         im.set_data(np.random.random([3, 3]))
         yield None

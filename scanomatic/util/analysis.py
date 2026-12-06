@@ -1,11 +1,13 @@
 import glob
 import os
+from collections.abc import Sequence
 
 import numpy as np
+from matplotlib.axes import Axes
 
 from scanomatic.generics.purge_importing import ExpiringModule
 from scanomatic.image_analysis.image_basics import load_image_to_numpy
-from scanomatic.io.jsonizer import load
+from scanomatic.io.jsonizer import load_models
 from scanomatic.io.logger import get_logger
 from scanomatic.io.paths import Paths
 from scanomatic.io.pickler import safe_load
@@ -15,12 +17,12 @@ _logger = get_logger("Analysis Utils")
 
 
 def produce_grid_images(
-    path=".",
-    plates=None,
-    image=None,
-    mark_position=None,
-    compilation=None,
-):
+    path: str = ".",
+    plates: Sequence[int] | None = None,
+    image: str | None = None,
+    mark_position: tuple[int, int] | None = None,
+    compilation: str | None = None,
+) -> None:
 
     project_path = os.path.join(os.path.dirname(os.path.abspath(path)))
 
@@ -45,14 +47,12 @@ def produce_grid_images(
                 )
 
             if compilations:
+                compilation = compilations[0]
                 break
-
-        if not compilations:
+        else:
             raise ValueError(
                 "There are no compilations in the parent directory",
-                )
-
-        compilation = compilations[0]
+            )
 
     _logger.info(
         "Using '{0}' to produce grid images".format(
@@ -60,7 +60,9 @@ def produce_grid_images(
         )
     )
 
-    compilation_list: list[CompileImageAnalysisModel] = load(compilation)
+    compilation_list = load_models(compilation, CompileImageAnalysisModel)
+    if not compilation_list:
+        raise ValueError(f"No images in compilation {compilation}")
 
     image_path = compilation_list[-1].image.path
     all_plates = compilation_list[-1].fixture.plates
@@ -72,11 +74,11 @@ def produce_grid_images(
                 break
 
     try:
-        image = load_image_to_numpy(image_path, dtype=np.uint8)
+        pixels = load_image_to_numpy(image_path, dtype=np.uint8)
     except IOError:
 
         try:
-            image = load_image_to_numpy(
+            pixels = load_image_to_numpy(
                 os.path.join(project_path, os.path.basename(image_path)),
                 dtype=np.uint8,
             )
@@ -87,10 +89,10 @@ def produce_grid_images(
 
     for plate in all_plates:
 
-        if plate is not None and plate.index not in plates:
+        if plate is None or (plates is not None and plate.index not in plates):
             continue
 
-        plate_image = image[plate.y1: plate.y2, plate.x1: plate.x2]
+        plate_image = pixels[plate.y1: plate.y2, plate.x1: plate.x2]
 
         grid_path = os.path.join(
             path, Paths().grid_pattern.format(plate.index))
@@ -112,7 +114,12 @@ def produce_grid_images(
         )
 
 
-def make_grid(im, grid_plot, grid, marked_position):
+def make_grid(
+    im: np.ndarray,
+    grid_plot: Axes,
+    grid: np.ndarray,
+    marked_position: tuple[int, int] | None,
+) -> None:
     x = 0
     y = 1
     for row in range(grid.shape[1]):
@@ -136,7 +143,12 @@ def make_grid(im, grid_plot, grid, marked_position):
     )
 
 
-def make_grid_im(im, grid, save_grid_name, marked_position=None):
+def make_grid_im(
+    im: np.ndarray,
+    grid: np.ndarray | None,
+    save_grid_name: str,
+    marked_position: tuple[int, int] | None = None,
+) -> None:
 
     with ExpiringModule("matplotlib", run_code="mod.use('Svg')"):
         with ExpiringModule("matplotlib.pyplot") as plt:

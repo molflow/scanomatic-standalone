@@ -1,21 +1,27 @@
+from __future__ import annotations
+
 from enum import Enum
-from typing import Optional, cast
+from typing import TYPE_CHECKING, Optional, cast
 
 import numpy as np
-from scipy.ndimage import label  # type: ignore
-from scipy.stats import linregress  # type: ignore
+from scipy.ndimage import label
+from scipy.stats import linregress
 
 from scanomatic.data_processing import growth_phenotypes
 from scanomatic.data_processing.phases.segmentation import (
     DEFAULT_THRESHOLDS,
     CurvePhases,
+    ThresholdsDict,
     get_data_needed_for_segmentation,
     is_detected_linear,
     is_detected_non_linear,
     is_undetermined,
-    segment
+    segment,
 )
 from scanomatic.models.phases_models import SegmentationModel
+
+if TYPE_CHECKING:
+    from scanomatic.data_processing.phenotyper import Phenotyper
 
 
 class CurvePhasePhenotypes(Enum):
@@ -90,7 +96,9 @@ def get_phenotypes_tuple(phase: CurvePhases) -> list[CurvePhasePhenotypes]:
         ]
 
 
-def _phenotype_phases(model: SegmentationModel, doublings):
+def _phenotype_phases(
+    model: SegmentationModel, doublings: float | None
+) -> list[tuple[CurvePhases, dict[CurvePhasePhenotypes, float] | None]]:
 
     phenotypes_type = dict[CurvePhasePhenotypes, float]
     phenotypes: list[tuple[CurvePhases, Optional[phenotypes_type]]] = []
@@ -153,7 +161,7 @@ def assign_common_phase_phenotypes(
     model: SegmentationModel,
     left: int,
     right: int,
-):
+) -> None:
     model.times = cast(np.ndarray, model.times)
     model.log2_curve = cast(np.ndarray, model.log2_curve)
     # C. Get duration
@@ -214,7 +222,7 @@ def assign_linear_phase_phenotypes(
     current_phase_phenotypes: dict[CurvePhasePhenotypes, float],
     model: SegmentationModel,
     filt: np.ndarray,
-):
+) -> None:
     model.times = cast(np.ndarray, model.times)
     model.log2_curve = cast(np.ndarray, model.log2_curve)
     # B. For linear phases get the doubling time
@@ -238,7 +246,7 @@ def assign_non_linear_phase_phenotypes(
     right: int,
     time_left: float,
     time_right: float,
-):
+) -> None:
     model.dydt = cast(np.ndarray, model.dydt)
     model.log2_curve = cast(np.ndarray, model.log2_curve)
     # A. For non-linear phases use the X^2 coefficient as curvature measure
@@ -307,12 +315,12 @@ def _locate_segment(filt: np.ndarray) -> tuple[Optional[int], Optional[int]]:
 
 
 def get_phase_analysis(
-    phenotyper_object,
-    plate,
-    pos,
-    thresholds=None,
-    experiment_doublings=None,
-):
+    phenotyper_object: Phenotyper,
+    plate: int,
+    pos: tuple[int, int],
+    thresholds: ThresholdsDict | None = None,
+    experiment_doublings: float | None = None,
+) -> tuple[np.ndarray | None, list[tuple[CurvePhases, dict[CurvePhasePhenotypes, float] | None]]]:
 
     if thresholds is None:
         thresholds = DEFAULT_THRESHOLDS
@@ -329,9 +337,11 @@ def get_phase_analysis(
 
     if experiment_doublings is None:
 
-        experiment_doublings = phenotyper_object.get_phenotype(
+        population_doublings = phenotyper_object.get_phenotype(
             growth_phenotypes.Phenotypes.ExperimentPopulationDoublings,
-        )[plate][pos]
+        )[plate]
+        if population_doublings is not None:
+            experiment_doublings = float(np.asarray(population_doublings[pos]))
 
     # TODO: ensure it isn't unintentionally smoothed dydt that is uses for
     # values, good for location though

@@ -1,8 +1,9 @@
-import requests
 import json
 
+import requests
 
-def post_json(url, payload):
+
+def post_json(url: str, payload: object) -> requests.Response:
 
     return requests.post(
         url,

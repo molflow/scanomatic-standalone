@@ -9,10 +9,10 @@ class UnknownProjectError(Exception):
 
 
 class ScanStore:
-    def __init__(self, path: str):
+    def __init__(self, path: str) -> None:
         self._path = path
 
-    def add_scan(self, project_fullname, scan: Scan) -> None:
+    def add_scan(self, project_fullname: str, scan: Scan) -> None:
         project_dir = os.path.join(self._path, project_fullname)
         if not os.path.isdir(project_dir):
             raise UnknownProjectError()

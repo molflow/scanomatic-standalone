@@ -5,11 +5,12 @@ import pytest
 import requests
 from pydantic import TypeAdapter
 from selenium.webdriver.common.by import By
+from selenium.webdriver.remote.webdriver import WebDriver
 
 from tests.system.http import HTTP_TIMEOUT
 
 
-def test_new_fixture_name(scanomatic, browser):
+def test_new_fixture_name(scanomatic: str, browser: WebDriver) -> None:
     """ Regression test for issue #173 """
     browser.get(scanomatic + '/fixtures')
     browser.find_element(By.ID, 'add-fixture').click()

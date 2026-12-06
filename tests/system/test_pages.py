@@ -23,7 +23,7 @@ from tests.system.http import HTTP_TIMEOUT
     ('/logs/system/server', '<h1>Server</h1>'),
     ('/logs/system/ui_server', '<h1>Ui server</h1>'),
 ])
-def test_page_is_served(scanomatic, path, content):
+def test_page_is_served(scanomatic: str, path: str, content: str) -> None:
     response = requests.get(scanomatic + path, timeout=HTTP_TIMEOUT)
     assert response.status_code == HTTPStatus.OK, response.text
     assert content in response.text
@@ -33,7 +33,7 @@ def test_page_is_served(scanomatic, path, content):
     ('/home', '/status'),
     ('/wiki', 'https://github.com/local-minimum/scanomatic/wiki'),
 ])
-def test_redirect(scanomatic, path, location):
+def test_redirect(scanomatic: str, path: str, location: str) -> None:
     response = requests.get(
         scanomatic + path, allow_redirects=False, timeout=HTTP_TIMEOUT
     )

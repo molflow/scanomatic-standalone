@@ -3,41 +3,38 @@ import os
 import shutil
 from collections.abc import Sequence
 from configparser import Error as ConfigError
-from typing import Any, Mapping
+from typing import Mapping
 
 import numpy as np
-from flask import jsonify, request, send_from_directory
+from flask import Flask, Response, jsonify, request, send_from_directory
+from pydantic import TypeAdapter, ValidationError
 
 from scanomatic.data_processing import phenotyper
-from scanomatic.data_processing.calibration import (
-    get_polynomial_coefficients_from_ccc
-)
+from scanomatic.data_processing.calibration import get_polynomial_coefficients_from_ccc
 from scanomatic.data_processing.norm import NormState
 from scanomatic.data_processing.project import path_has_saved_project_state
-from scanomatic.image_analysis.first_pass_image import FixtureImage
-from scanomatic.image_analysis.grayscale import get_grayscale
-from scanomatic.image_analysis.grayscale import get_grayscale_names
-from scanomatic.image_analysis.grid_cell import GridCell
-from scanomatic.image_analysis.image_basics import Image_Transpose
+from scanomatic.image_analysis.exceptions import GrayscaleError
+from scanomatic.image_analysis.first_pass_image import FixtureImage, FixtureIssues
+from scanomatic.image_analysis.grayscale import get_grayscale, get_grayscale_names
 from scanomatic.image_analysis.grayscale_detection import (
     detect_grayscale,
     get_grayscale_im_section,
 )
+from scanomatic.image_analysis.grid_cell import GridCell
+from scanomatic.image_analysis.image_basics import Image_Transpose
 from scanomatic.image_analysis.support import save_image_as_png
-from scanomatic.image_analysis.exceptions import GrayscaleError
 from scanomatic.io.fixtures import Fixtures
-from scanomatic.io.jsonizer import dump, load_first
+from scanomatic.io.jsonizer import dump, load_first_model
 from scanomatic.io.logger import get_logger
 from scanomatic.io.paths import Paths
+from scanomatic.io.rpc_client import _ClientProxy
 from scanomatic.models.analysis_model import COMPARTMENTS, VALUES
-from scanomatic.models.factories.analysis_factories import (
-    AnalysisFeaturesFactory
-)
+from scanomatic.models.factories.analysis_factories import AnalysisFeaturesFactory
 from scanomatic.models.factories.fixture_factories import (
     FixtureFactory,
-    GrayScaleAreaModelFactory
+    GrayScaleAreaModelFactory,
 )
-from scanomatic.models.fixture_models import GrayScaleAreaModel
+from scanomatic.models.fixture_models import FixtureModel, GrayScaleAreaModel
 from scanomatic.models.validators.validate import validate
 from scanomatic.ui_server.json_safety import sanitize_json_numbers
 
@@ -57,21 +54,22 @@ from .general import (
     split_areas_into_grayscale_and_plates,
     string_parse_2d_list,
     usable_markers,
-    usable_plates
+    usable_plates,
 )
 
 _logger = get_logger("Data API")
+_MARKERS = TypeAdapter(list[tuple[float, float]])
 
 
-def _depth(arr, lvl=1):
+def _depth(arr: object, lvl: int = 1) -> int:
 
-    if isinstance(arr, Sequence) and len(arr) and isinstance(arr[0], Sequence):
-        _depth(arr[0], lvl + 1)
+    if isinstance(arr, Sequence) and not isinstance(arr, (str, bytes)) and arr and isinstance(arr[0], Sequence):
+        return _depth(arr[0], lvl + 1)
     else:
         return lvl
 
 
-def _validate_depth(data):
+def _validate_depth(data: object) -> object:
 
     depth = _depth(data)
 
@@ -85,33 +83,33 @@ def _validate_depth(data):
 json_data = sanitize_json_numbers
 
 
-def _normalize_reshape(value: Any) -> list[int] | tuple[int, ...] | None:
-    if value is None:
+def _normalize_reshape(value: object) -> list[int] | tuple[int, ...] | None:
+    if not isinstance(value, (list, tuple)):
         return None
-    if isinstance(value, tuple) and all(isinstance(v, int) for v in value):
-        return value
-    if isinstance(value, list) and all(isinstance(v, int) for v in value):
-        return value
-    return None
+    dimensions: list[int] = []
+    for dimension in value:
+        if not isinstance(dimension, int):
+            return None
+        dimensions.append(dimension)
+    return tuple(dimensions) if isinstance(value, tuple) else dimensions
 
 
-def _as_area_sequence(value: Any) -> Sequence:
+def _as_area_sequence(value: object) -> Sequence[object]:
     if isinstance(value, Sequence) and not isinstance(value, (str, bytes)):
         return value
     return ()
 
 
-def _as_markers_sequence(value: Any) -> Sequence:
-    if isinstance(value, Sequence) and not isinstance(value, (str, bytes)):
-        return value
+def _as_markers_sequence(value: object) -> list[tuple[float, float]]:
     if isinstance(value, str):
-        parsed = string_parse_2d_list(value)
-        if isinstance(parsed, Sequence):
-            return parsed
-    return ()
+        value = string_parse_2d_list(value)
+    try:
+        return _MARKERS.validate_python(value)
+    except ValidationError:
+        return []
 
 
-def _phenotype_entry_to_json(value: Any) -> Any:
+def _phenotype_entry_to_json(value: object) -> object:
     if value is None:
         return None
     to_json = getattr(value, "tojson", None)
@@ -120,7 +118,7 @@ def _phenotype_entry_to_json(value: Any) -> Any:
     return json_data(value)
 
 
-def add_routes(app, rpc_client, is_debug_mode):
+def add_routes(app: Flask, rpc_client: _ClientProxy, is_debug_mode: bool) -> None:
 
     """
 
@@ -132,7 +130,7 @@ def add_routes(app, rpc_client, is_debug_mode):
     """
 
     @app.route("/api/data/phenotype", methods=['POST'])
-    def data_phenotype():
+    def data_phenotype() -> Response:
         """Takes growth data extracts phenotypes and normalizes.
 
         _NOTE_: This API only accepts json-formatted POST calls.
@@ -203,7 +201,7 @@ def add_routes(app, rpc_client, is_debug_mode):
 
         raw_growth_data = _validate_depth(raw_growth_data)
 
-        typed_settings = settings if isinstance(settings, Mapping) else {}
+        typed_settings = dict(settings) if isinstance(settings, Mapping) else {}
 
         state = phenotyper.Phenotyper(
             np.array(raw_growth_data),
@@ -253,7 +251,7 @@ def add_routes(app, rpc_client, is_debug_mode):
             curve_phases=json_data(curve_segments))
 
     @app.route("/api/data/grayscales", methods=['post', 'get'])
-    def _grayscales():
+    def _grayscales() -> Response:
         """The known grayscale names
 
         Returns: json-object with key 'garyscales' having an array of strings.
@@ -270,7 +268,7 @@ def add_routes(app, rpc_client, is_debug_mode):
         return jsonify(success=True, grayscales=grayscales, default=default)
 
     @app.route("/api/data/grayscale/image/<grayscale_name>", methods=['POST'])
-    def _gs_get_from_image(grayscale_name):
+    def _gs_get_from_image(grayscale_name: str) -> Response:
         """Analyse image slice as grayscale-strip
 
         The image should be supplied via POST, preferably in a
@@ -346,7 +344,7 @@ def add_routes(app, rpc_client, is_debug_mode):
 
     @app.route(
         "/api/data/grayscale/fixture/<fixture_name>", methods=['POST', 'GET'])
-    def _gs_get_from_fixture(fixture_name):
+    def _gs_get_from_fixture(fixture_name: str) -> Response:
         """Get grayscale analysis based on fixture image
 
         _NOTE_: This URI does not support json-objects posted
@@ -388,6 +386,8 @@ def add_routes(app, rpc_client, is_debug_mode):
         )
 
         fixture = get_fixture_image_by_name(fixture_name)
+        if fixture.im is None:
+            return jsonify(success=False, reason="Fixture image not on server")
         grayscale_config = get_grayscale(grayscale_area_model.name)
         try:
             grayscale_im = get_grayscale_im_section(
@@ -413,7 +413,7 @@ def add_routes(app, rpc_client, is_debug_mode):
         )
 
     @app.route("/api/data/fixture/names")
-    def _fixure_names():
+    def _fixure_names() -> Response:
         """Names of fixtures
 
         Returns: json-object with keys
@@ -430,14 +430,14 @@ def add_routes(app, rpc_client, is_debug_mode):
 
     @app.route("/api/data/fixture/local/<path:project>")
     @app.route("/api/data/fixture/local")
-    def _fixture_local_data(project=""):
+    def _fixture_local_data(project: str = "") -> Response:
 
         path = os.path.join(
             convert_url_to_path(project),
             Paths().experiment_local_fixturename)
 
         try:
-            fixture = load_first(path)
+            fixture = load_first_model(path, FixtureModel)
             if fixture is None:
                 return jsonify(
                     success=False,
@@ -456,7 +456,7 @@ def add_routes(app, rpc_client, is_debug_mode):
             return jsonify(success=False, reason="Fixture data corrupted")
 
     @app.route("/api/data/fixture/get/<name>")
-    def _fixture_data(name=None):
+    def _fixture_data(name: str | None = None) -> Response:
         """Get the specifications of a fixture
 
         Args:
@@ -478,7 +478,7 @@ def add_routes(app, rpc_client, is_debug_mode):
         if name in fixtures:
             path = Paths().get_fixture_path(name)
             try:
-                fixture = load_first(path)
+                fixture = load_first_model(path, FixtureModel)
                 if fixture is None:
                     return jsonify(
                         success=False,
@@ -500,7 +500,7 @@ def add_routes(app, rpc_client, is_debug_mode):
             return jsonify(success=False, reason="Unknown fixture")
 
     @app.route("/api/data/fixture/remove/<name>")
-    def _fixture_remove(name):
+    def _fixture_remove(name: str) -> Response:
         """Remove a fixture by name
 
         Args:
@@ -529,7 +529,7 @@ def add_routes(app, rpc_client, is_debug_mode):
         return jsonify(success=True, reason="Happy")
 
     @app.route("/api/data/fixture/image/get/<name>")
-    def _fixture_get_image(name):
+    def _fixture_get_image(name: str) -> Response:
         """Get downscaled png image for the fixture.
 
         Args:
@@ -543,7 +543,7 @@ def add_routes(app, rpc_client, is_debug_mode):
         return send_from_directory(Paths().fixtures, image)
 
     @app.route("/api/data/fixture/set/<name>", methods=["POST"])
-    def _fixture_set(name):
+    def _fixture_set(name: str) -> Response:
 
         if not rpc_client.online:
             return jsonify(
@@ -585,6 +585,8 @@ def add_routes(app, rpc_client, is_debug_mode):
                 reason="Fixture image not on server",
             )
 
+        if fixture.im is None:
+            return jsonify(success=False, reason="Fixture image not on server")
         if not usable_markers(markers, fixture.im):
             return jsonify(success=False, reason="Bad markers")
 
@@ -655,41 +657,25 @@ def add_routes(app, rpc_client, is_debug_mode):
         return jsonify(success=True)
 
     @app.route("/api/data/fixture/calculate/<fixture_name>", methods=['POST'])
-    def _get_transposed_fixture_coordinates(fixture_name):
+    def _get_transposed_fixture_coordinates(fixture_name: str) -> Response:
 
         image = get_image_data_as_array(
             request.files.get('image', default=np.array([])))
 
-        markers = get_2d_list(request.values, 'markers')
-
-        if not markers and isinstance(
-                request.values.get('markers', default=None), str):
-
-            _logger.warning(
-                "Attempting fallback string parsing of markers as text",
-            )
-            markers = string_parse_2d_list(request.values.get('markers', ""))
-
-        if not markers:
-            _logger.warning("Assuming markers have been sent as flat list")
-            markers = request.values.get('markers', [])
-            if len(markers) == 6:
-                markers = [[float(m) for m in markers[:3]],
-                           [float(m) for m in markers[3:]]]
-                _logger.info("Markers successfully reshaped {0}".format(
-                    markers))
-            else:
-                _logger.error("Unexpected number of markers {0} ({1})".format(
-                    len(markers),
-                    markers,
-                ))
-
-        markers = np.array(markers)
+        coordinates = get_2d_list(request.values, 'markers')
+        if not coordinates:
+            flat_markers = request.values.getlist('markers')
+            if len(flat_markers) == 6:
+                coordinates = (flat_markers[:3], flat_markers[3:])
+        try:
+            markers = np.asarray(coordinates, dtype=float)
+        except (ValueError, TypeError):
+            markers = np.array([])
 
         _logger.info("Using markers {0}".format(markers))
 
-        if (markers.ndim != 2 and
-                markers.shape[0] != 2 and
+        if (markers.ndim != 2 or
+                markers.shape[0] != 2 or
                 markers.shape[1] < 3):
             return jsonify(
                 success=False,
@@ -710,7 +696,7 @@ def add_routes(app, rpc_client, is_debug_mode):
         current_settings = fixture['current']
         current_settings.model.orientation_marks_x = markers[0]
         current_settings.model.orientation_marks_y = markers[1]
-        issues = {}
+        issues: FixtureIssues = {}
         fixture.set_current_areas(issues)
 
         return jsonify(
@@ -754,7 +740,7 @@ def add_routes(app, rpc_client, is_debug_mode):
         )
 
     @app.route("/api/data/markers/detect/<fixture_name>", methods=['POST'])
-    def _markers_detect(fixture_name):
+    def _markers_detect(fixture_name: str) -> Response:
 
         markers = request.values.get('markers', default=3, type=int)
 
@@ -836,7 +822,7 @@ def add_routes(app, rpc_client, is_debug_mode):
         )
 
     @app.route("/api/data/image/transform/grayscale", methods=['POST'])
-    def image_transform_grayscale():
+    def image_transform_grayscale() -> Response:
         """Method to convert image to grayscale space.
 
         The request must be sent over POST and preferrably in json-format.
@@ -891,7 +877,7 @@ def add_routes(app, rpc_client, is_debug_mode):
         )
 
     @app.route("/api/data/image/detect/colony", methods=['POST'])
-    def image_detect_colony():
+    def image_detect_colony() -> Response:
         """Detect colony in image
 
         The request must be sent over POST and preferrably in
@@ -941,10 +927,8 @@ def add_routes(app, rpc_client, is_debug_mode):
 
         return jsonify(
             success=True,
-            blob=json_data(gc.get_item(COMPARTMENTS.Blob).filter_array),
-            background=json_data(gc.get_item(
-                COMPARTMENTS.Background,
-            ).filter_array),
+            blob=json_data(gc.blob.filter_array),
+            background=json_data(gc.background.filter_array),
             exits=['transform_cells', 'analyse_compartment'],
             transform_cells=['/api/data/image/transform/cells'],
             analyse_compartment=[
@@ -954,7 +938,7 @@ def add_routes(app, rpc_client, is_debug_mode):
         )
 
     @app.route("/api/data/image/analyse/colony", methods=['POST'])
-    def image_analyse_colony():
+    def image_analyse_colony() -> Response:
         """Automatically analyse image section
 
         The request must be sent over POST and preferrably in
@@ -1003,17 +987,15 @@ def add_routes(app, rpc_client, is_debug_mode):
 
         return jsonify(
             success=True,
-            blob=json_data(gc.get_item(COMPARTMENTS.Blob).filter_array),
-            background=json_data(gc.get_item(
-                COMPARTMENTS.Background,
-            ).filter_array),
+            blob=json_data(gc.blob.filter_array),
+            background=json_data(gc.background.filter_array),
             features=json_data(
                 AnalysisFeaturesFactory.deep_to_dict(gc.features)
             ),
         )
 
     @app.route("/api/data/image/transform/cells", methods=['POST'])
-    def image_transform_cells():
+    def image_transform_cells() -> Response:
         """Transform image values into cells per pixel
 
         The request must be sent over POST and preferrably in
@@ -1072,25 +1054,26 @@ def add_routes(app, rpc_client, is_debug_mode):
         )
 
     @app.route("/api/data/image/analyse/compartment/<compartment>")
-    def image_analyse_compartment(compartment):
+    def image_analyse_compartment(compartment: str) -> Response:
         data_object = request.get_json(silent=True, force=True)
         if not data_object:
             data_object = request.values
 
         image = get_image_data_as_array(
-            data_object.get("image", default=[[]]),
-            reshape=_normalize_reshape(data_object.get("shape", default=None)),
+            data_object.get("image", [[]]),
+            reshape=_normalize_reshape(data_object.get("shape")),
         )
 
         filt = get_image_data_as_array(
-            data_object.get("filter", default=[[]]),
-            reshape=_normalize_reshape(data_object.get("shape", default=None)),
+            data_object.get("filter", [[]]),
+            reshape=_normalize_reshape(data_object.get("shape")),
         )
 
         # first plate, upper left colony (just need something)
         identifier = ["unknown_image", 0, [0, 0]]
 
         gc = GridCell(identifier, None, save_extra_data=False)
+        gc.source = image.astype(np.float64)
         gc.attach_analysis(
             blob=True,
             background=True,
@@ -1098,20 +1081,15 @@ def add_routes(app, rpc_client, is_debug_mode):
             run_detect=False,
         )
 
-        if compartment == 'blob':
-            gc_compartment = gc.get_item(COMPARTMENTS.Blob)
-        elif compartment == 'background':
-            gc_compartment = gc.get_item(COMPARTMENTS.Background)
-        elif compartment == 'total':
-            gc_compartment = gc.get_item(COMPARTMENTS.Total)
-        else:
+        items: dict[str, COMPARTMENTS] = {item.name.lower(): item for item in COMPARTMENTS}
+        if compartment not in items:
             return jsonify(
                 success=False,
                 reason="Unknown compartment {0}".format(compartment),
             )
 
-        gc_compartment.grid_array = image.astype(np.float64)
-        gc_compartment.filter_array = filt.astype(int)
+        gc_compartment = gc[items[compartment]]
+        gc_compartment.filter_array = filt.astype(bool)
 
         gc_compartment.do_analysis()
 
@@ -1123,12 +1101,12 @@ def add_routes(app, rpc_client, is_debug_mode):
         )
 
     @app.route("/api/data/logs/<path:project>")
-    def _project_logs_api(project):
+    def _project_logs_api(project: str) -> Response:
 
         path = convert_url_to_path(project)
         if not os.path.exists(path):
 
-            json_abort(400, reason='Invalid project')
+            return json_abort(400, reason='Invalid project')
 
         is_project_analysis = path_has_saved_project_state(path)
 
@@ -1157,4 +1135,4 @@ def add_routes(app, rpc_client, is_debug_mode):
                 ],
                 **get_search_results(path, "/api/data/logs"))
 
-    # End of adding routes
+        return jsonify(is_project_analysis=is_project_analysis, exits=["logs"], logs=[convert_path_to_url("/logs/project", path)])

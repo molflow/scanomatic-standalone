@@ -3,7 +3,7 @@ from datetime import timedelta
 from hashlib import sha256
 
 from flask import current_app
-from flask_restful import Resource, abort, inputs, reqparse  # type: ignore
+from flask_restful import Resource, abort, inputs, reqparse
 from werkzeug.datastructures import FileStorage
 
 from scanomatic.io.scanstore import UnknownProjectError
@@ -27,7 +27,7 @@ class ScanCollection(Resource):
     )
     reqparser.add_argument('digest', type=str, required=True)
 
-    def post(self):
+    def post(self) -> tuple[str, int]:
         args = self.reqparser.parse_args()
         self._validate_image(args.image, args.digest)
         args.image.seek(0)
@@ -42,7 +42,7 @@ class ScanCollection(Resource):
             abort(HTTPStatus.BAD_REQUEST)
         return '', HTTPStatus.CREATED
 
-    def _validate_image(self, image, digest):
+    def _validate_image(self, image: FileStorage, digest: str) -> None:
         message = {}
         if image.content_type != 'image/tiff':
             message['image'] = (

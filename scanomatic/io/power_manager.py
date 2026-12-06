@@ -6,13 +6,17 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from enum import Enum
+from http.client import HTTPResponse
 from subprocess import PIPE, Popen
-from typing import Any, Optional, Type
+from typing import Optional, Type, TypeVar
 from urllib.parse import urlencode
 
 from scanomatic.io.logger import get_logger
 
 # FURTHER LAN-specific dependenies further down
+
+
+E = TypeVar("E", bound=Enum)
 
 
 class InvalidInit(Exception):
@@ -39,25 +43,25 @@ class POWER_MODES(Enum):
 POWER_FLICKER_DELAY = 0.2
 
 
-def _impulse_scanner(self) -> bool:
+def _impulse_scanner(self: "PowerManagerNull") -> bool:
     on_success = self._on()
     time.sleep(POWER_FLICKER_DELAY)
     return self._off() and on_success
 
 
-def _toggle_scanner_on(self) -> bool:
+def _toggle_scanner_on(self: "PowerManagerNull") -> bool:
     return self._on()
 
 
-def _toggle_scanner_off(self) -> bool:
+def _toggle_scanner_off(self: "PowerManagerNull") -> bool:
     return self._off()
 
 
-def has_value(enum, value):
+def has_value(enum: type[E], value: object) -> bool:
     return any(elem for elem in enum if elem.value == value)
 
 
-def get_enum_name_from_value(enum, value):
+def get_enum_name_from_value(enum: type[E], value: object) -> E:
     return list(elem for elem in enum if elem.value == value)[0]
 
 
@@ -84,8 +88,8 @@ class PowerManagerNull:
         socket: int,
         power_mode: POWER_MODES = POWER_MODES.Toggle,
         name: str = "not installed",
-        **kwargs,
-    ):
+        **kwargs: object,
+    ) -> None:
         if power_mode is POWER_MODES.Impulse:
             self.powerUpScanner = types.MethodType(_impulse_scanner, self)
             self.powerDownScanner = types.MethodType(_impulse_scanner, self)
@@ -101,7 +105,7 @@ class PowerManagerNull:
         self._logger = get_logger("Power Manager {0}".format(name))
 
     @property
-    def socket(self):
+    def socket(self) -> int:
         return self._socket
 
     @property
@@ -140,13 +144,13 @@ class PowerManagerUsb(PowerManagerNull):
     def __init__(
         self,
         socket: int,
-        path,
-        on_args=None,
-        off_args=None,
+        path: str,
+        on_args: list[str] | None = None,
+        off_args: list[str] | None = None,
         power_mode: POWER_MODES = POWER_MODES.Toggle,
         name: str = "USB",
-        **kwargs,
-    ):
+        **kwargs: object,
+    ) -> None:
 
         if not off_args:
             off_args = []
@@ -181,7 +185,7 @@ class PowerManagerUsb(PowerManagerNull):
         ))
         return off_success
 
-    def _exec(self, cmd) -> bool:
+    def _exec(self, cmd: list[str]) -> bool:
         exec_err = False
         stderr = b""
         try:
@@ -206,8 +210,8 @@ class PowerManagerUsbLinux(PowerManagerUsb):
         socket: int,
         path: str = "sispmctl",
         power_mode: POWER_MODES = POWER_MODES.Impulse,
-        **kwargs
-    ):
+        **kwargs: object,
+    ) -> None:
 
         super(PowerManagerUsbLinux, self).__init__(
             socket,
@@ -244,8 +248,8 @@ class PowerManagerUsbWin(PowerManagerUsb):
         socket: int,
         path: str = r"C:\Program Files\Gembird\Power Manager\pm.exe",
         power_mode: POWER_MODES = POWER_MODES.Toggle,
-        **kwargs,
-    ):
+        **kwargs: object,
+    ) -> None:
 
         super(PowerManagerUsbWin, self).__init__(
             socket,
@@ -270,10 +274,10 @@ class PowerManagerLan(PowerManagerNull):
         password: str = "1",
         verify_name: bool = False,
         name: str = "Server 1",
-        mac=None,
+        mac: str | None = None,
         power_mode: POWER_MODES = POWER_MODES.Toggle,
-        **kwargs,
-    ):
+        **kwargs: object,
+    ) -> None:
 
         super(PowerManagerLan, self).__init__(
             socket,
@@ -359,7 +363,7 @@ class PowerManagerLan(PowerManagerNull):
         # FILTER LIST ON ROWS WITH SOUGHT MAC-ADDRESS
         self._logger.debug("LAN PM, Keeping those with correct MAC-addr")
         res = [
-            line for line in p.communicate()[0].split(b"\n")
+            line for line in p.communicate()[0].decode().splitlines()
             if self._mac in line
         ]
 
@@ -367,7 +371,7 @@ class PowerManagerLan(PowerManagerNull):
             # RETURN THE IP
 
             for r in res:
-                self._host = r.split(b" ", 1)[0].decode()
+                self._host = r.split(" ", 1)[0]
                 self._set_urls()
                 if self.test_ip() is not None:
                     break
@@ -381,16 +385,17 @@ class PowerManagerLan(PowerManagerNull):
 
     def _run_url(
         self,
-        *args,
-        **kwargs,
-    ) -> Any:
+        url: str,
+        data: bytes | None = None,
+        timeout: float = URL_TIMEOUT,
+    ) -> HTTPResponse | None:
         success = False
         connects = 0
         p = None
 
         while not success and connects < MAX_CONNECTION_TRIES:
             try:
-                p = urllib.request.urlopen(*args, **kwargs)
+                p = urllib.request.urlopen(url, data, timeout=timeout)
                 success = True
             except Exception:
                 connects += 1
@@ -402,7 +407,7 @@ class PowerManagerLan(PowerManagerNull):
 
         return p
 
-    def _login(self) -> Any:
+    def _login(self) -> HTTPResponse | None:
         if self._host is None or self._host == "":
 
             self._logger.error("LAN PM, Logging in failed, no host")
@@ -417,7 +422,7 @@ class PowerManagerLan(PowerManagerNull):
                 timeout=URL_TIMEOUT,
             )
 
-    def _logout(self) -> Any:
+    def _logout(self) -> HTTPResponse | None:
         if self._host is None or self._host == "":
             self._logger.error("LAN PM, Log out failed, no host")
             return None

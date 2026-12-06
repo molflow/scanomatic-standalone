@@ -1,20 +1,23 @@
 import re
-from typing import cast
+
+from pydantic import TypeAdapter
 
 from scanomatic.generics.abstract_model_factory import (
     AbstractModelFactory,
     SubFactoryDict,
     float_list_serializer,
-    rename_setting
+    rename_setting,
 )
 from scanomatic.models.fixture_models import (
     FixtureModel,
     FixturePlateModel,
-    GrayScaleAreaModel
+    GrayScaleAreaModel,
 )
 
+_LEGACY_PLATE_AREA = TypeAdapter(tuple[tuple[object, object], tuple[object, object]])
 
-class FixturePlateFactory(AbstractModelFactory):
+
+class FixturePlateFactory(AbstractModelFactory[FixturePlateModel]):
     MODEL = FixturePlateModel
     STORE_SECTION_SERIALIZERS = {
         "index": int,
@@ -24,15 +27,8 @@ class FixturePlateFactory(AbstractModelFactory):
         "y2": int
     }
 
-    @classmethod
-    def create(cls, **settings) -> FixturePlateModel:
-        return cast(
-            FixturePlateModel,
-            super(FixturePlateFactory, cls).create(**settings),
-        )
 
-
-class GrayScaleAreaModelFactory(AbstractModelFactory):
+class GrayScaleAreaModelFactory(AbstractModelFactory[GrayScaleAreaModel]):
     MODEL = GrayScaleAreaModel
     STORE_SECTION_SERIALIZERS = {
         'name': str,
@@ -46,15 +42,12 @@ class GrayScaleAreaModelFactory(AbstractModelFactory):
     }
 
     @classmethod
-    def create(cls, **settings) -> GrayScaleAreaModel:
+    def create(cls, **settings: object) -> GrayScaleAreaModel:
         rename_setting(settings, 'values', 'section_values')
-        return cast(
-            GrayScaleAreaModel,
-            super(GrayScaleAreaModelFactory, cls).create(**settings),
-        )
+        return super().create(**settings)
 
 
-class FixtureFactory(AbstractModelFactory):
+class FixtureFactory(AbstractModelFactory[FixtureModel]):
     MODEL = FixtureModel
     _SUB_FACTORIES: SubFactoryDict = {
             FixturePlateModel: FixturePlateFactory,
@@ -73,7 +66,7 @@ class FixtureFactory(AbstractModelFactory):
     }
 
     @classmethod
-    def create(cls, **settings) -> FixtureModel:
+    def create(cls, **settings: object) -> FixtureModel:
         for (old_name, new_name) in [
             ("grayscale_indices", "grayscale_targets"),
             ("mark_X", "orientation_marks_x"),
@@ -91,16 +84,16 @@ class FixtureFactory(AbstractModelFactory):
         for plate_name in list(settings):
             match = re.fullmatch(r"plate_(\d+)_area", plate_name)
             if match and settings[plate_name]:
-                (x1, y1), (x2, y2) = settings.pop(plate_name)
-                settings["plates"].append(FixturePlateFactory.create(
+                (x1, y1), (x2, y2) = _LEGACY_PLATE_AREA.validate_python(settings.pop(plate_name))
+                plates = settings["plates"]
+                if not isinstance(plates, list):
+                    raise TypeError("Expected a plate list alongside legacy plate areas")
+                settings["plates"] = [*plates, FixturePlateFactory.create(
                     index=int(match.group(1)),
                     x1=x1,
                     x2=x2,
                     y1=y1,
                     y2=y2,
-                ))
+                )]
 
-        return cast(
-            FixtureModel,
-            super(FixtureFactory, cls).create(**settings),
-        )
+        return super().create(**settings)

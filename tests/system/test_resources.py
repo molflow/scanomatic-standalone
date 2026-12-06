@@ -25,7 +25,7 @@ from tests.system.http import HTTP_TIMEOUT
     ('/style/qc_norm.css', 'text/css'),
     ('/style/status.css', 'text/css'),
 ])
-def test_asset_is_served(scanomatic, path, media_type):
+def test_asset_is_served(scanomatic: str, path: str, media_type: str) -> None:
     response = requests.get(scanomatic + path, timeout=HTTP_TIMEOUT)
     assert response.status_code == HTTPStatus.OK
     assert media_type in response.headers['Content-Type']

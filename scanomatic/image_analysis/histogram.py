@@ -1,10 +1,13 @@
+from __future__ import annotations
+
 import numpy as np
+from numpy.typing import ArrayLike
 
 
 class Histogram:
-    def __init__(self, img, run_at_init=True, bins=256):
-        self.labels = None
-        self.counts = None
+    def __init__(self, img: ArrayLike, run_at_init: bool = True, bins: int = 256) -> None:
+        self.labels: np.ndarray | None = None
+        self.counts: np.ndarray | None = None
         self.bins = bins
 
         if run_at_init:
@@ -14,11 +17,9 @@ class Histogram:
         # It is possible to use img.mean(2).as_type(int) I think if it
         # is preffered
 
-    def re_hist(self, img):
+    def re_hist(self, img: ArrayLike) -> tuple[np.ndarray, np.ndarray]:
 
-        if isinstance(img, list):
-
-            img = np.asarray(img)
+        img = np.asarray(img)
 
         if len(img.shape) == 3:
 
@@ -31,7 +32,7 @@ class Histogram:
 
         return (self.labels, self.counts)
 
-    def __checkSupport(self, img):
+    def __checkSupport(self, img: np.ndarray) -> None:
 
         if len(img.shape) == 3:
 
@@ -39,13 +40,7 @@ class Histogram:
                 "Support for color images is not yet supported by 'histogram'",
             )
 
-    def counts(self):
-        return self.counts
-
-    def labels(self):
-        return self.labels
-
-    def _hist(self, img):
+    def _hist(self, img: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
         # if image is of type uint8:
         counts, labels = np.histogram(img, bins=self.bins+1)
 
@@ -56,7 +51,11 @@ class Histogram:
         return (labels, counts)
 
 
-def otsu(histogram=None, labels=None, counts=None):
+def otsu(
+    histogram: Histogram | None = None,
+    labels: ArrayLike | None = None,
+    counts: ArrayLike | None = None,
+) -> float | None:
     """Returns a threshold based according to Otsu's non-parametric
     method for two classes
 
@@ -69,12 +68,12 @@ def otsu(histogram=None, labels=None, counts=None):
     """
 
     if histogram is not None:
-        labels = np.float32(histogram.labels)
-        counts = np.float32(histogram.counts)
+        labels = np.asarray(histogram.labels, dtype=np.float32)
+        counts = np.asarray(histogram.counts, dtype=np.float32)
 
     elif labels is not None and counts is not None:
-        labels = np.float32(labels)
-        counts = np.float32(counts)
+        labels = np.asarray(labels, dtype=np.float32)
+        counts = np.asarray(counts, dtype=np.float32)
 
     else:
         return None

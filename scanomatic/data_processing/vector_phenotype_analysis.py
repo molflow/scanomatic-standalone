@@ -1,20 +1,24 @@
+from __future__ import annotations
+
 import operator
 from collections.abc import Callable
 from itertools import product
-from typing import Any
+from typing import Literal, TypedDict
 
 import numpy as np
-import scipy.cluster.hierarchy as sch  # type: ignore
-from matplotlib import pyplot as plt  # type: ignore
-from scipy.signal.windows import gaussian  # type: ignore
+import numpy.typing as npt
+import scipy.cluster.hierarchy as sch
+from matplotlib import pyplot as plt
+from matplotlib.figure import Figure
+from scipy.signal.windows import gaussian
 
 from scanomatic.data_processing.growth_phenotypes import Phenotypes
 
 
 def get_plate_phenotype_in_array(
-    phenotypes,
-    phenotype=Phenotypes.GrowthVelocityVector,
-):
+    phenotypes: np.ndarray,
+    phenotype: Phenotypes = Phenotypes.GrowthVelocityVector,
+) -> np.ndarray:
 
     data = phenotypes[..., phenotype.value]
     try:
@@ -34,7 +38,7 @@ def get_plate_phenotype_in_array(
     return arr
 
 
-def get_linearized_positions(data: np.ndarray):
+def get_linearized_positions(data: np.ndarray) -> np.ndarray:
     return np.lib.stride_tricks.as_strided(
         data,
         shape=(data.shape[0] * data.shape[1],) + data.shape[2:],
@@ -60,32 +64,22 @@ def _blank_missing_data(data: np.ndarray) -> np.ndarray:
     return data
 
 
-def _ensure_indata(f):
-    def wrapped(*args, **kwargs):
-        data = args[0]
-        phenotype = kwargs.get('phenotype', Phenotypes.GrowthVelocityVector)
-
-        if data.dtype is object:
-            data = get_plate_phenotype_in_array(data, phenotype=phenotype)
-
-        while data.ndim > 2:
-            data = get_linearized_positions(data)
-
-        args_list = list(args)
-        args_list[0] = data
-
-        return f(*args_list, **kwargs)
-
-    return wrapped
+def _prepare_data(data: np.ndarray, phenotype: Phenotypes) -> np.ndarray:
+    if data.dtype == object:
+        data = get_plate_phenotype_in_array(data, phenotype=phenotype)
+    while data.ndim > 2:
+        data = get_linearized_positions(data)
+    return data
 
 
-@_ensure_indata
 def get_pca_components(
     data: np.ndarray,
-    resolve_nans_method: Callable = _resolve_neighbours_gauss,
+    resolve_nans_method: Callable[[np.ndarray], np.ndarray] = _resolve_neighbours_gauss,
     dims: int = 2,
-):
-    M = data.T.copy()
+    *,
+    phenotype: Phenotypes = Phenotypes.GrowthVelocityVector,
+) -> tuple[np.ndarray, ...]:
+    M = _prepare_data(data, phenotype).T.copy()
     print((np.isfinite(M) == False).sum())  # noqa: E712
     M = _blank_missing_data(M)
     print((np.isfinite(M) == False).sum())  # noqa: E712
@@ -96,18 +90,40 @@ def get_pca_components(
     return tuple(s[dim]**(1./2) * V[:, dim] for dim in range(dims))
 
 
-@_ensure_indata
+DistanceMetric = Literal[
+    'braycurtis', 'canberra', 'chebychev', 'chebyshev', 'cheby', 'cheb', 'ch',
+    'cityblock', 'cblock', 'cb', 'c', 'correlation', 'co', 'cosine', 'cos',
+    'dice', 'euclidean', 'euclid', 'eu', 'e', 'hamming', 'hamm', 'ha', 'h',
+    'minkowski', 'mi', 'm', 'pnorm', 'jaccard', 'jacc', 'ja', 'j',
+    'jensenshannon', 'js', 'mahalanobis', 'mahal', 'mah', 'rogerstanimoto',
+    'russellrao', 'seuclidean', 'se', 's', 'sokalsneath', 'sqeuclidean',
+    'sqe', 'sqeuclid', 'yule',
+]
+
+
+class DistanceOptions(TypedDict, total=False):
+    out: npt.NDArray[np.float64] | None
+    p: float
+    w: npt.ArrayLike | None
+    V: npt.ArrayLike | None
+    VI: npt.ArrayLike | None
+
+
 def plot_heatmap_dendrogram_and_cluster(
     data: np.ndarray,
-    distance_measure: str = 'euclidean',
+    distance_measure: DistanceMetric = 'euclidean',
     linkage_method: str = 'single',
-    distance_kwargs: dict[str, Any] = {},
-    dendrogram_kwargs: dict[str, Any] = {'no_labels': True},
-    cluster_kwargs: dict[str, Any] = {'criterion': 'distance', 't': 0.9},
-):
+    distance_kwargs: DistanceOptions | None = None,
+    dendrogram_kwargs: dict[str, object] = {'no_labels': True},
+    cluster_kwargs: dict[str, object] = {'criterion': 'distance', 't': 0.9},
+    *,
+    phenotype: Phenotypes = Phenotypes.GrowthVelocityVector,
+) -> tuple[Figure, tuple[np.ndarray]]:
 
+    data = _prepare_data(data, phenotype)
     print(type(data), type(distance_measure))
-    if distance_measure == 'seuclidean' and not distance_kwargs.get('V', None):
+    distance_kwargs = distance_kwargs.copy() if distance_kwargs is not None else DistanceOptions()
+    if distance_measure == 'seuclidean' and distance_kwargs.get('V') is None:
         distance_kwargs['V'] = np.ma.masked_invalid(data).std(axis=0)
 
     distances = sch.distance.pdist(
@@ -118,50 +134,37 @@ def plot_heatmap_dendrogram_and_cluster(
 
     fig = plt.figure()
 
-    # Easy extension for clustering in both dimensions
-    dendrogram: list[dict] = []
-    linkage = [None]
-    for id, (ax_placement, dendrogram_orientation) in enumerate(
-        (([0.09, 0.1, 0.4, 0.8], 'right'),)
-    ):
-        ax = fig.add_axes(ax_placement)
-        linkage[id] = sch.linkage(distances, method=linkage_method)
-        dendrogram[id] = sch.dendrogram(
-            linkage[id],
-            orientation=dendrogram_orientation,
-            **dendrogram_kwargs,
-        )
-        ax.axis('off')
+    ax = fig.add_axes((0.09, 0.1, 0.4, 0.8))
+    linkage = sch.linkage(distances, method=linkage_method)
+    dendrogram = sch.dendrogram(linkage, ax=ax, orientation='right', **dendrogram_kwargs)
+    ax.axis('off')
 
-    heat_ax = fig.add_axes([0.5, 0.1, 0.4, 0.8])
-    idx1 = dendrogram[0]['leaves']
+    heat_ax = fig.add_axes((0.5, 0.1, 0.4, 0.8))
+    idx1 = dendrogram['leaves']
     clustered_data = data[idx1, :]
     im = heat_ax.matshow(
         clustered_data,
         aspect='auto',
         origin='lower',
-        cmap=plt.cm.YlGnBu,
+        cmap=plt.get_cmap("YlGnBu"),
     )
     heat_ax.axis('off')
 
-    axcolor = fig.add_axes([0.91, 0.1, 0.02, 0.8])
+    axcolor = fig.add_axes((0.91, 0.1, 0.02, 0.8))
     plt.colorbar(im, cax=axcolor)
-    return (
-        fig,
-        tuple(
-            sch.fcluster(linkage[id], **cluster_kwargs)
-            for id in range(len(linkage))
-        )
-    )
+    return fig, (sch.fcluster(linkage, **cluster_kwargs),)
 
 
 def plot_grouped_scatter_phenotypes(
-    phenotype_x,
-    phenotype_y,
-    clustering,
+    phenotype_x: np.ndarray,
+    phenotype_y: np.ndarray,
+    clustering: np.ndarray,
     marker: str = 'o',
-    **kwargs,
-):
+    *,
+    scalex: bool = True,
+    scaley: bool = True,
+    **kwargs: object,
+) -> Figure:
     uniques = np.unique(clustering)
     cluster_sizes = {label: (clustering == label).sum() for label in uniques}
     unique_order = list(zip(*sorted(
@@ -177,6 +180,7 @@ def plot_grouped_scatter_phenotypes(
             phenotype_y[clustering == label],
             marker=marker,
             linestyle="None",
+            scalex=scalex, scaley=scaley,
             **kwargs,
         )
 

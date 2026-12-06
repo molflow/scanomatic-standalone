@@ -10,8 +10,6 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v6
-        with:
-          fetch-depth: 0
       - uses: astral-sh/setup-uv@v7
 
       - name: Setup Python
@@ -19,40 +17,5 @@ jobs:
         with:
           python-version-file: ".python-version"
 
-      - name: Install locked checker, dependencies and type stubs for both revisions
-        run: uv sync --locked --extra dev
-
-      - name: Ty global non-regression
-        run: |
-          set -euo pipefail
-
-          count_ty_issues() {
-            local label="$1"
-            local report="$RUNNER_TEMP/ty-$label.json"
-
-            echo "Running ty on $label..."
-            uv run --no-sync ty check --exit-zero --output-format gitlab scanomatic tests > "$report"
-            jq -r '.[] | "\(.location.path):\(.location.positions.begin.line): \(.description)"' "$report"
-            TY_ISSUES=$(jq -e 'length' "$report")
-            echo "ty issues on $label: $TY_ISSUES"
-          }
-
-          HEAD_SHA=$(git rev-parse HEAD)
-          BASE_SHA="${{ github.event.pull_request.base.sha }}"
-          git fetch --no-tags origin "$BASE_SHA" --depth=1
-
-          count_ty_issues "head"
-          HEAD_ISSUES="$TY_ISSUES"
-
-          git checkout --quiet "$BASE_SHA"
-          count_ty_issues "base"
-          BASE_ISSUES="$TY_ISSUES"
-
-          git checkout --quiet "$HEAD_SHA"
-
-          if (( HEAD_ISSUES > BASE_ISSUES )); then
-            echo "Failing because this PR increases global ty issues (head=$HEAD_ISSUES, base=$BASE_ISSUES)."
-            exit 1
-          fi
-
-          echo "Passing: this PR does not increase global ty issues (head=$HEAD_ISSUES, base=$BASE_ISSUES)."
+      - name: Check Python types
+        run: uv run --locked --extra dev ty check

@@ -2,42 +2,46 @@ import os
 import re
 import time
 import uuid
+from collections.abc import Mapping
 from datetime import datetime
 from enum import Enum
 from glob import glob
 from itertools import chain, product
 from subprocess import call
-from typing import Any, Optional
+from typing import Optional
 
 from dateutil import tz
-from flask import jsonify, request, send_from_directory
+from flask import Flask, Response, jsonify, request, send_from_directory
+from pydantic import TypeAdapter, ValidationError
 from werkzeug.datastructures import FileStorage
 
 from scanomatic.data_processing import phenotyper
 from scanomatic.data_processing.norm import NormState, Offsets, infer_offset
+from scanomatic.data_processing.phases.features import VectorPhenotypes
 from scanomatic.data_processing.phenotypes import (
     PhenotypeDataType,
     get_phenotype,
     get_sort_order,
-    infer_phenotype_from_name
+    infer_phenotype_from_name,
 )
 from scanomatic.data_processing.project import (
     get_project_dates,
-    path_has_saved_project_state
+    path_has_saved_project_state,
 )
-from scanomatic.generics.phenotype_filter import Filter
+from scanomatic.generics.phenotype_filter import Filter, FilterArray
 from scanomatic.io.app_config import Config
 from scanomatic.io.paths import Paths
-from scanomatic.ui_server.json_safety import sanitize_json_numbers
 from scanomatic.ui_server.general import (
     convert_path_to_url,
     convert_url_to_path,
     get_project_name,
     get_search_results,
     json_response,
-    serve_zip_file
+    serve_zip_file,
 )
+from scanomatic.ui_server.json_safety import sanitize_json_numbers
 
+_COORDINATE = TypeAdapter(int | tuple[int, ...])
 RESERVATION_TIME = 60 * 5
 FILM_TYPES = {
     'colony': 'animate_colony_growth("{save_target}", {pos}, "{path}")',
@@ -65,7 +69,9 @@ def owns_lock(lock_state: LockState) -> bool:
     )
 
 
-def _get_state_update_response(path, response, success=None):
+def _get_state_update_response(
+    path: str, response: dict[str, object], success: bool | None = None
+) -> tuple[phenotyper.Phenotyper | None, str | None]:
     try:
         state = phenotyper.Phenotyper.LoadFromState(path)
     except ImportError:
@@ -85,7 +91,12 @@ def _get_state_update_response(path, response, success=None):
     return state, name
 
 
-def _make_film(film_type, save_target=None, pos=None, path=None) -> bool:
+def _make_film(
+    film_type: str,
+    save_target: str | None = None,
+    pos: tuple[int, int, int] | None = None,
+    path: str | None = None,
+) -> bool:
     code = FILM_TYPES[film_type].format(
         save_target=save_target,
         pos=pos,
@@ -149,7 +160,7 @@ def _read_lock_file(path: str) -> tuple[float, str, str]:
     return time_stamp, current_key, ip
 
 
-def _get_lock_state(lock_time, lock_key, alt_key) -> LockState:
+def _get_lock_state(lock_time: float, lock_key: str, alt_key: str) -> LockState:
     if not lock_key:
         return LockState.Unlocked
     elif time.time() - lock_time > RESERVATION_TIME:
@@ -161,11 +172,11 @@ def _get_lock_state(lock_time, lock_key, alt_key) -> LockState:
 
 
 def _validate_lock_key(
-    path,
+    path: str,
     key: Optional[str] = "",
     ip: Optional[str] = "",
-    require_claim=True,
-) -> tuple[LockState, dict]:
+    require_claim: bool = True,
+) -> tuple[LockState, dict[str, object]]:
     if not key:
         key = ""
 
@@ -232,7 +243,7 @@ def _validate_lock_key(
     )
 
 
-def _get_new_metadata_file_name(project_path, suffix):
+def _get_new_metadata_file_name(project_path: str, suffix: str) -> str:
     i = 1
     while True:
         path = os.path.join(
@@ -248,9 +259,9 @@ def _get_new_metadata_file_name(project_path, suffix):
 
 
 def _get_json_lock_response(
-    lock_key,
+    lock_key: str,
     lock_state: LockState,
-) -> dict[str, Any]:
+) -> dict[str, bool | str]:
     if lock_state is LockState.LockedByMeTemporary:
         return {
             "success": True,
@@ -265,11 +276,11 @@ def _get_json_lock_response(
         }
 
 
-def merge_dicts(*dicts: dict) -> dict:
+def merge_dicts(*dicts: Mapping[str, object]) -> dict[str, object]:
     return {k: v for k, v in chain(*(iter(d.items()) for d in dicts))}
 
 
-def add_routes(app):
+def add_routes(app: Flask) -> bool:
     """
 
     Args:
@@ -278,7 +289,7 @@ def add_routes(app):
 
     @app.route("/api/results/browse/<path:project>")
     @app.route("/api/results/browse")
-    def browse_for_results(project=""):
+    def browse_for_results(project: str = "") -> Response:
 
         local_zone = tz.gettz()
 
@@ -413,7 +424,7 @@ def add_routes(app):
         ))
 
     @app.route("/api/results/lock/add/<path:project>")
-    def lock_project(project=""):
+    def lock_project(project: str = "") -> Response:
         path = convert_url_to_path(project)
         if not path_has_saved_project_state(path):
             return jsonify(success=False, reason="Not a project")
@@ -433,7 +444,7 @@ def add_routes(app):
         return jsonify(**response)
 
     @app.route("/api/results/lock/remove/<path:project>")
-    def unlock_project(project=""):
+    def unlock_project(project: str = "") -> Response:
         path = convert_url_to_path(project)
         if not path_has_saved_project_state(path):
             return jsonify(
@@ -461,7 +472,7 @@ def add_routes(app):
         return jsonify(**response)
 
     @app.route("/api/results/meta_data/add/<path:project>", methods=["POST"])
-    def add_meta_data(project=None):
+    def add_meta_data(project: str | None = None) -> Response:
         path = convert_url_to_path(project)
         if not path_has_saved_project_state(path):
             return jsonify(**json_response(
@@ -542,7 +553,7 @@ def add_routes(app):
     )
     @app.route("/api/results/meta_data/column_names/<path:project>")
     @app.route("/api/results/meta_data/column_names")
-    def show_meta_data_headers(plate=None, project=None):
+    def show_meta_data_headers(plate: int | None = None, project: str | None = None) -> Response:
         base_url = "/api/results/meta_data/column_names"
         path = convert_url_to_path(project)
 
@@ -583,7 +594,7 @@ def add_routes(app):
     @app.route("/api/results/meta_data/get/<int:plate>/<path:project>")
     @app.route("/api/results/meta_data/get/<path:project>")
     @app.route("/api/results/meta_data/get")
-    def get_meta_data(plate=None, project=None):
+    def get_meta_data(plate: int | None = None, project: str | None = None) -> Response:
 
         base_url = "/api/results/meta_data/get"
         path = convert_url_to_path(project)
@@ -621,7 +632,7 @@ def add_routes(app):
             ))
 
         if state.meta_data:
-            return jsonify(meta_data=state.meta_data[plate].data, **response)
+            return jsonify(meta_data=state.meta_data[plate], **response)
         else:
             response['success'] = False
             response['reason'] = "Project has no meta-data added"
@@ -629,7 +640,7 @@ def add_routes(app):
 
     @app.route("/api/results/pinning", defaults={'project': ""})
     @app.route("/api/results/pinning/<path:project>")
-    def get_pinning(project=None):
+    def get_pinning(project: str | None = None) -> Response:
         path = convert_url_to_path(project)
         base_url = "/api/results/pinning"
 
@@ -664,7 +675,7 @@ def add_routes(app):
     @app.route("/api/results/gridding/<int:plate>", defaults={'project': ""})
     @app.route("/api/results/gridding/<int:plate>/<path:project>")
     @app.route("/api/results/gridding/<path:project>")
-    def get_gridding(project=None, plate=None):
+    def get_gridding(project: str | None = None, plate: int | None = None) -> Response:
         base_url = "/api/results/gridding"
         path = convert_url_to_path(project)
 
@@ -707,7 +718,7 @@ def add_routes(app):
 
     @app.route("/api/results/phenotype_names")
     @app.route("/api/results/phenotype_names/<path:project>")
-    def get_phenotype_names(project=None):
+    def get_phenotype_names(project: str | None = None) -> Response:
         path = convert_url_to_path(project)
         base_url = "/api/results/phenotype_names"
 
@@ -742,7 +753,7 @@ def add_routes(app):
             "/api/results/phenotype/{0}/{1}".format(phenotype, project)
             for phenotype in phenotypes
         ]
-        sort_order = [get_sort_order(p) for p in phenotypes]
+        sort_order = [get_sort_order(get_phenotype(p)) for p in phenotypes]
         pattern = re.compile(r'([a-z])([A-Z0-9])')
 
         return jsonify(**json_response(
@@ -760,7 +771,7 @@ def add_routes(app):
     @app.route(
         "/api/results/phenotype_normalizable/remove/<phenotype>/<path:project>",  # noqa: E501
     )
-    def remove_normalizeable_phenotype(project=None, phenotype=""):
+    def remove_normalizeable_phenotype(project: str | None = None, phenotype: str = "") -> Response:
         path = convert_url_to_path(project)
         base_url = "/api/results/phenotype_normalizable/remove"
 
@@ -783,7 +794,10 @@ def add_routes(app):
         if not owns_lock(lock_state):
             return jsonify(**response)
 
-        pheno = PhenotypeDataType.All(phenotype)
+        try:
+            pheno = get_phenotype(phenotype)
+        except KeyError:
+            pheno = None
         norm_phenos = state.get_normalizable_phenotypes()
         if pheno is None or pheno not in norm_phenos:
             did_supply_phenotype = phenotype == ""
@@ -818,7 +832,7 @@ def add_routes(app):
     @app.route(
         "/api/results/phenotype_normalizable/add/<phenotype>/<path:project>",
     )
-    def add_normalizeable_phenotype(project=None, phenotype=""):
+    def add_normalizeable_phenotype(project: str | None = None, phenotype: str = "") -> Response:
         path = convert_url_to_path(project)
         base_url = "/api/results/phenotype_normalizable/add"
 
@@ -846,8 +860,11 @@ def add_routes(app):
         if not owns_lock(lock_state):
             return jsonify(**response)
 
-        pheno = PhenotypeDataType.All(phenotype)
-        if pheno is None:
+        try:
+            pheno = get_phenotype(phenotype)
+        except KeyError:
+            pheno = None
+        if pheno is None or isinstance(pheno, VectorPhenotypes):
             norm_phenos = state.get_normalizable_phenotypes()
             did_supply_phenotype = phenotype == ""
             urls = [
@@ -881,7 +898,7 @@ def add_routes(app):
 
     @app.route("/api/results/phenotype_normalizable/names")
     @app.route("/api/results/phenotype_normalizable/names/<path:project>")
-    def get_normalizeable_phenotype_names(project=None):
+    def get_normalizeable_phenotype_names(project: str | None = None) -> Response:
         path = convert_url_to_path(project)
         base_url = "/api/results/phenotype_normalizable/names"
 
@@ -910,7 +927,7 @@ def add_routes(app):
             f"/api/results/normalized_phenotype/{phenotype}/{project}"
             for phenotype in phenotypes
         ]
-        sort_order = [get_sort_order(p) for p in phenotypes]
+        sort_order = [get_sort_order(get_phenotype(p)) for p in phenotypes]
         pattern = re.compile(r'([a-z])([A-Z0-9])')
         return jsonify(**json_response(
             ["phenotype_urls"],
@@ -926,7 +943,7 @@ def add_routes(app):
     @app.route("/api/results/quality_index")
     @app.route("/api/results/quality_index/<int:plate>/<path:project>")
     @app.route("/api/results/quality_index/<path:project>")
-    def get_quality_index(project=None, plate=None):
+    def get_quality_index(project: str | None = None, plate: int | None = None) -> Response:
         path = convert_url_to_path(project)
         if not path_has_saved_project_state(path):
             return jsonify(
@@ -974,10 +991,10 @@ def add_routes(app):
     @app.route("/api/results/normalized_phenotype/<int:plate>/<path:project>")
     @app.route("/api/results/normalized_phenotype/<phenotype>/<path:project>")
     def get_normalized_phenotype_data(
-        phenotype=None,
-        project=None,
-        plate=None,
-    ):
+        phenotype: str | None = None,
+        project: str | None = None,
+        plate: int | None = None,
+    ) -> Response:
         base_url = "/api/results/normalized_phenotype"
         path = convert_url_to_path(project)
         if not path_has_saved_project_state(path):
@@ -1052,7 +1069,7 @@ def add_routes(app):
         try:
             plate_data = state.get_phenotype(
                 phenotype_enum,
-                normalized=True,
+                norm_state=NormState.NormalizedRelative,
             )[plate]
         except ValueError:
             response['success'] = False
@@ -1063,7 +1080,7 @@ def add_routes(app):
                 **response,
             )
 
-        if plate_data is None:
+        if not isinstance(plate_data, FilterArray):
             response['success'] = False
             return jsonify(
                 reason="Phenotype hasn't been normalized",
@@ -1094,7 +1111,9 @@ def add_routes(app):
     @app.route("/api/results/phenotype/<phenotype>/<int:plate>/<path:project>")
     @app.route("/api/results/phenotype/<int:plate>/<path:project>")
     @app.route("/api/results/phenotype/<phenotype>/<path:project>")
-    def get_phenotype_data(phenotype=None, project=None, plate=None):
+    def get_phenotype_data(
+        phenotype: str | None = None, project: str | None = None, plate: int | None = None
+    ) -> Response:
         path = convert_url_to_path(project)
         if not path_has_saved_project_state(path):
             return jsonify(**json_response(
@@ -1177,7 +1196,7 @@ def add_routes(app):
                 **response,
             )
 
-        if plate_data is None:
+        if not isinstance(plate_data, FilterArray):
             response['success'] = False
             return jsonify(
                 reason="Phenotype hasn't been extracted",
@@ -1206,7 +1225,7 @@ def add_routes(app):
         )
 
     @app.route("/api/results/curve_mark/names")
-    def curve_mark_names():
+    def curve_mark_names() -> Response:
         """Get the names
 
         Returns: json-objects
@@ -1243,7 +1262,7 @@ def add_routes(app):
     @app.route("/api/results/curve_mark/undo")
     @app.route("/api/results/curve_mark/undo/<int:plate>/<path:project>")
     @app.route("/api/results/curve_mark/undo/<path:project>")
-    def undo_curve_mark(plate=None, project=None):
+    def undo_curve_mark(plate: int | None = None, project: str | None = None) -> Response:
         """Undo last log2_curve mark
 
         Args:
@@ -1319,13 +1338,13 @@ def add_routes(app):
     )
     @app.route("/api/results/curve_mark/set/<path:project>")
     def set_curve_mark(
-        mark=None,
-        phenotype=None,
-        plate=None,
-        d1_row=None,
-        d2_col=None,
-        project=None,
-    ):
+        mark: str | None = None,
+        phenotype: str | None = None,
+        plate: int | None = None,
+        d1_row: int | None = None,
+        d2_col: int | None = None,
+        project: str | None = None,
+    ) -> Response:
         """Sets a log2_curve filter mark for a position or list of positions
 
         If several positions should be marked at once the `d1_row` and
@@ -1427,46 +1446,25 @@ def add_routes(app):
                 dict(urls=urls, **response),
             ))
 
-        # Process position(s) info
-        if d1_row is None:
-            d1_row = data_object.get("d1_row", default=None)
-
-        if d2_col is None:
-            d2_col = data_object.get("d2_col",  default=None)
-
-        # Ensure format will be correctly interpreted by numpy
+        row_values = d1_row if d1_row is not None else data_object.get("d1_row")
+        col_values = d2_col if d2_col is not None else data_object.get("d2_col")
         try:
-            outer = (
-                d1_row
-                if isinstance(d1_row, int)
-                else (None if d1_row is None else tuple(d1_row))
-            )
-        except TypeError:
-            outer = None
-        try:
-            inner = (
-                d2_col
-                if isinstance(d2_col, int)
-                else (None if d2_col is None else tuple(d2_col))
-            )
-        except TypeError:
-            inner = None
-
-        if outer is None or inner is None:
-
+            outer = _COORDINATE.validate_python(row_values)
+            inner = _COORDINATE.validate_python(col_values)
+        except ValidationError:
             if lock_state is LockState.LockedByMeTemporary:
                 _remove_lock(path)
 
             response['success'] = False
 
             return jsonify(
-                reason=f"Positional coordinates are not valid ({outer}, {inner})",  # noqa: E501
+                reason=f"Positional coordinates are not valid ({row_values}, {col_values})",  # noqa: E501
                 **response,
             )
 
         # Validate that the mark is understood
         try:
-            mark = phenotyper.Filter[mark]
+            mark_value = phenotyper.Filter[mark or ""]
         except KeyError:
 
             if lock_state is LockState.LockedByMeTemporary:
@@ -1483,9 +1481,9 @@ def add_routes(app):
             )
 
         # Validate that the phenotype is understood and exists
-        if phenotype is not None:
-            phenotype = infer_phenotype_from_name(phenotype)
-            if phenotype not in state:
+        selected_phenotype = infer_phenotype_from_name(phenotype) if phenotype is not None else None
+        if selected_phenotype is not None:
+            if selected_phenotype not in state:
                 if lock_state is LockState.LockedByMeTemporary:
                     _remove_lock(path)
 
@@ -1495,7 +1493,7 @@ def add_routes(app):
                     **response,
                 )
 
-        if not state.add_position_mark(plate, (outer, inner), phenotype, mark):
+        if not state.add_position_mark(plate, (outer, inner), selected_phenotype, mark_value):
             response['success'] = False
 
             return jsonify(
@@ -1516,7 +1514,12 @@ def add_routes(app):
     )
     @app.route("/api/results/curves/<int:plate>/<path:project>")
     @app.route("/api/results/curves/<path:project>")
-    def get_growth_data(plate=None, d1_row=None, d2_col=None, project=None):
+    def get_growth_data(
+        plate: int | None = None,
+        d1_row: int | None = None,
+        d2_col: int | None = None,
+        project: str | None = None,
+    ) -> Response:
 
         url_root = "/api/results/curves"
         path = convert_url_to_path(project)
@@ -1594,10 +1597,10 @@ def add_routes(app):
 
         return jsonify(
             time_data=sanitize_json_numbers(state.times.tolist()),
-            smooth_data=sanitize_json_numbers(state.smooth_growth_data[plate][
-                d1_row,
-                d2_col,
-            ].tolist()),
+            smooth_data=sanitize_json_numbers(
+                state.smooth_growth_data[plate][d1_row, d2_col]
+                if state.smooth_growth_data is not None else None
+            ),
             raw_data=sanitize_json_numbers(state.raw_growth_data[plate][
                 d1_row,
                 d2_col,
@@ -1624,12 +1627,12 @@ def add_routes(app):
     @app.route("/api/results/movie/make/<int:plate>/<path:project>")
     @app.route("/api/results/movie/make/<path:project>")
     def get_film(
-        project=None,
-        film_type=None,
-        plate=None,
-        outer_dim=None,
-        inner_dim=None,
-    ):
+        project: str | None = None,
+        film_type: str | None = None,
+        plate: int | None = None,
+        outer_dim: int | None = None,
+        inner_dim: int | None = None,
+    ) -> Response:
         url_root = "/api/results/movie/make"
         path = convert_url_to_path(project)
         if not path_has_saved_project_state(path):
@@ -1716,7 +1719,7 @@ def add_routes(app):
 
     @app.route("/api/results/normalize")
     @app.route("/api/results/normalize/<path:project>")
-    def _do_normalize(project: str):
+    def _do_normalize(project: str) -> Response:
         """Preform normalization
 
         Arga:
@@ -1760,7 +1763,7 @@ def add_routes(app):
         return jsonify(**response)
 
     @app.route("/api/results/normalize/reference/offsets")
-    def _get_offset_names():
+    def _get_offset_names() -> Response:
 
         names = [o.name for o in phenotyper.Offsets]
         values = [o.value for o in phenotyper.Offsets]
@@ -1770,7 +1773,7 @@ def add_routes(app):
         "/api/results/normalize/reference/set/<int:plate>/<offset>/<path:project>",  # noqa: E501
     )
     @app.route("/api/results/normalize/reference/set/<offset>/<path:project>")
-    def _set_normalization_offset(project: str, offset, plate=None):
+    def _set_normalization_offset(project: str, offset: str, plate: int | None = None) -> Response:
         """Sets a normalization offset
 
         Arga:
@@ -1821,8 +1824,8 @@ def add_routes(app):
             ))
 
         try:
-            offset = Offsets[offset]
-        except ValueError:
+            offset_value = Offsets[offset]
+        except KeyError:
             urls = [
                 f"/{url_root}/{plate}/{off.name}/{project}"
                 for off in Offsets
@@ -1836,7 +1839,7 @@ def add_routes(app):
                 **json_response(["urls"], dict(urls=urls, **response)),
             )
 
-        state.set_control_surface_offsets(offset, plate)
+        state.set_control_surface_offsets(offset_value, plate)
         state.save_state(path, ask_if_overwrite=False)
 
         if lock_state is LockState.LockedByMeTemporary:
@@ -1847,7 +1850,7 @@ def add_routes(app):
     @app.route(
         "/api/results/normalize/reference/get/<int:plate>/<path:project>",
     )
-    def _get_normalization_offset(project, plate):
+    def _get_normalization_offset(project: str, plate: int) -> Response:
         """Gets the normalization offset of a plate
 
         Arga:
@@ -1877,9 +1880,11 @@ def add_routes(app):
                 _remove_lock(path)
             return jsonify(**response)
 
-        offset = state.get_control_surface_offset(plate)
+        mask = state.get_control_surface_offset(plate)
+        if isinstance(mask, int):
+            return jsonify(success=False, reason=f"No control surface for plate {plate}")
         try:
-            offset = infer_offset(offset)
+            offset = infer_offset(mask)
         except ValueError:
             response['success'] = False
             return jsonify(
@@ -1894,7 +1899,7 @@ def add_routes(app):
         )
 
     @app.route("/api/results/has_normalized/<path:project>")
-    def _get_has_been_normed(project: str):
+    def _get_has_been_normed(project: str) -> Response:
         """If the project has normalized data.
 
         Arga:
@@ -1924,7 +1929,7 @@ def add_routes(app):
         return jsonify(has_normalized=state.has_normalized_data, **response)
 
     @app.route("/api/results/export/phenotypes/<save_data>/<path:project>")
-    def export_phenotypes(project: str, save_data=""):
+    def export_phenotypes(project: str, save_data: str = "") -> Response:
         url_root = "/api/results/export/phenotypes"
         path = convert_url_to_path(project)
 
@@ -1955,7 +1960,7 @@ def add_routes(app):
             return jsonify(**response)
 
         try:
-            save_data = NormState[save_data]
+            norm_state = NormState[save_data]
         except KeyError:
             return jsonify(**json_response(
                 ['urls'],
@@ -1971,13 +1976,13 @@ def add_routes(app):
 
         if state.save_phenotypes(
             dir_path=path,
-            save_data=save_data,
+            save_data=norm_state,
             ask_if_overwrite=False
         ):
             return serve_zip_file(
-                f"{name}.phenotypes.{save_data.name}.zip",
+                f"{name}.phenotypes.{norm_state.name}.zip",
                 *(
-                    state.get_csv_file_name(path, save_data, plate)
+                    state.get_csv_file_name(path, norm_state, plate)
                     for plate in state.enumerate_plates
                 ),
             )

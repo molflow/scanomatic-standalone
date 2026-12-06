@@ -1,29 +1,31 @@
 import os
 from glob import glob
-from itertools import chain, product
-from typing import Optional
+from itertools import chain
 
-from flask import jsonify, request
+from flask import Flask, Response, jsonify, request
+from pydantic import ValidationError
 
 from scanomatic.image_analysis.grid_array import GridArray
-from scanomatic.io.jsonizer import load_first
+from scanomatic.io.jsonizer import load_first_model
 from scanomatic.io.paths import Paths
-from scanomatic.models.analysis_model import (
-    AnalysisModel,
-    DefaultPinningFormats
-)
+from scanomatic.models.analysis_model import AnalysisModel, DefaultPinningFormats
 from scanomatic.models.factories.analysis_factories import AnalysisModelFactory
 from scanomatic.ui_server.general import (
     convert_path_to_url,
     convert_url_to_path,
     get_search_results,
-    json_response
+    json_response,
 )
 
-from .general import get_image_data_as_array
+from .general import (
+    GridParameters,
+    get_image_data_as_array,
+    grid_cell_corners,
+    json_abort,
+)
 
 
-def add_routes(app):
+def add_routes(app: Flask) -> None:
     """
 
     :param app: The flask webb app
@@ -32,7 +34,7 @@ def add_routes(app):
     """
 
     @app.route("/api/analysis/pinning/formats")
-    def get_supported_pinning_formats():
+    def get_supported_pinning_formats() -> Response:
 
         return jsonify(
             success=True,
@@ -47,21 +49,25 @@ def add_routes(app):
         )
 
     @app.route("/api/analysis/image/grid", methods=['POST'])
-    def get_gridding_image():
+    def get_gridding_image() -> Response | tuple[Response, int]:
 
-        pinning_format = request.values.getlist('pinning_format')
-        correction: Optional[list[str]] = request.values.getlist(
-            'gridding_correction',
-        )
-        if not correction:
-            correction = None
-        im = get_image_data_as_array(request.files.get('image'))
+        image = request.files.get('image')
+        if image is None:
+            return jsonify(success=False, reason="Missing image", is_endpoint=True), 400
+        try:
+            parameters = GridParameters.model_validate({
+                "pinning_format": request.values.getlist("pinning_format"),
+                "gridding_correction": request.values.getlist("gridding_correction") or None,
+            })
+        except ValidationError:
+            return json_abort(400, reason="Invalid pinning format or gridding correction")
+        im = get_image_data_as_array(image)
 
         analysis_model = AnalysisModelFactory.create()
         analysis_model.output_directory = ""
-        ga = GridArray((None, None), pinning_format, analysis_model)
+        ga = GridArray((None, None), parameters.pinning_format, analysis_model)
 
-        if not ga.detect_grid(im, grid_correction=correction):
+        if not ga.detect_grid(im, grid_correction=parameters.gridding_correction):
             return jsonify(
                 success=False,
                 reason="Grid detection failed",
@@ -69,17 +75,7 @@ def add_routes(app):
             )
 
         grid = ga.grid
-        inner = len(grid[0])
-        outer = len(grid)
-        xy1 = [[None for _ in range(inner)] for _ in range(outer)]
-        xy2 = [[None for _ in range(inner)] for _ in range(outer)]
-
-        for pos in product(range(outer), range(inner)):
-
-            o, i = pos
-            gc = ga[pos]
-            xy1[o][i] = gc.xy1
-            xy2[o][i] = gc.xy2
+        xy1, xy2 = grid_cell_corners(ga)
 
         return jsonify(
             success=True,
@@ -92,14 +88,14 @@ def add_routes(app):
     @app.route("/api/analysis/instructions", defaults={'project': ''})
     @app.route("/api/analysis/instructions/", defaults={'project': ''})
     @app.route("/api/analysis/instructions/<path:project>")
-    def get_analysis_instructions(project=None):
+    def get_analysis_instructions(project: str | None = None) -> Response:
 
         base_url = "/api/analysis/instructions"
 
         path = convert_url_to_path(project)
 
         analysis_file = os.path.join(path, Paths().analysis_model_file)
-        model: AnalysisModel = load_first(analysis_file)
+        model = load_first_model(analysis_file, AnalysisModel)
 
         analysis_logs = tuple(
             chain(((
@@ -120,7 +116,7 @@ def add_routes(app):
                 ),
             ))
 
-        def onetime_or_dynamic(value):
+        def onetime_or_dynamic(value: bool) -> str:
             return 'one-time' if value else 'dynamic'
 
         return jsonify(**json_response(

@@ -1,5 +1,7 @@
-from enum import Enum, auto
 from collections.abc import Sequence
+from enum import Enum, auto
+
+import numpy as np
 
 from scanomatic.generics import model
 
@@ -26,7 +28,7 @@ class GrayScaleAreaModel(model.Model):
         x2: int = 0,
         y1: int = 0,
         y2: int = 0,
-    ):
+    ) -> None:
         self.name: str = name
         self.section_values: Sequence[float] = section_values
         self.width: float = width
@@ -58,22 +60,22 @@ class FixtureModel(model.Model):
         path: str = "",
         grayscale: GrayScaleAreaModel,
         orientation_mark_path: str = "",
-        orientation_marks_x: Sequence[float] = [],
-        orientation_marks_y: Sequence[float] = [],
+        orientation_marks_x: Sequence[float] | np.ndarray = [],
+        orientation_marks_y: Sequence[float] | np.ndarray = [],
         shape: Sequence[int] = [],
         coordinates_scale: float = 1.0,
         plates: Sequence["FixturePlateModel"] = [],
         name: str = "",
         scale: float = 1.0,
-    ):
+    ) -> None:
         self.name: str = name
         self.path: str = path
         self.grayscale: GrayScaleAreaModel = grayscale
-        self.orientation_marks_x: Sequence = orientation_marks_x
-        self.orientation_marks_y: Sequence = orientation_marks_y
-        self.shape: Sequence = shape
+        self.orientation_marks_x = orientation_marks_x
+        self.orientation_marks_y = orientation_marks_y
+        self.shape = shape
         self.coordinates_scale: float = coordinates_scale
-        self.plates: Sequence = plates
+        self.plates = plates
         self.orientation_mark_path: str = orientation_mark_path
         self.scale: float = scale
         super().__init__()
@@ -95,7 +97,7 @@ class FixturePlateModel(model.Model):
         x2: int = 0,
         y1: int = 0,
         y2: int = 0,
-    ):
+    ) -> None:
         self.index: int = index
         self.x1: int = x1
         self.x2: int = x2

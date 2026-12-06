@@ -1,4 +1,4 @@
-from typing import Optional, cast
+from typing import Optional, TypeVar, cast, overload
 
 import numpy as np
 import numpy.typing as npt
@@ -11,7 +11,24 @@ _logger = get_logger("Resource Signal")
 SpikesArray = npt.NDArray[np.bool_]
 
 
-def get_higher_second_half_order_according_to_first(first, *others):
+Samples = TypeVar('Samples', bound=np.ndarray | list[float])
+
+
+@overload
+def get_higher_second_half_order_according_to_first(
+    first: Samples, other: np.ndarray, /
+) -> tuple[Samples, np.ndarray]: ...
+
+
+@overload
+def get_higher_second_half_order_according_to_first(
+    first: Samples, *others: np.ndarray
+) -> tuple[Samples | np.ndarray, ...]: ...
+
+
+def get_higher_second_half_order_according_to_first(
+    first: np.ndarray | list[float], *others: np.ndarray
+) -> tuple[np.ndarray | list[float], ...]:
     if (
         len(first) > 0
         and (
@@ -157,7 +174,7 @@ def get_perfect_frequency2(
     return get_perfect_frequency(best_measures, guess_frequency, tolerance)
 
 
-def get_signal_frequency(measures: SpikesArray) -> float:
+def get_signal_frequency(measures: SpikesArray | npt.NDArray[np.int_]) -> float:
     """
         get_signal_frequency returns the median distance between two
         consecutive measures.
@@ -173,7 +190,7 @@ def get_signal_frequency(measures: SpikesArray) -> float:
 
 def get_best_offset(
     n: int,
-    measures: SpikesArray,
+    measures: SpikesArray | npt.NDArray[np.int_],
     frequency: Optional[float] = None,
 ) -> Optional[int]:
     """
@@ -236,7 +253,7 @@ def get_best_offset(
 
 
 def get_spike_quality(
-    measures: SpikesArray,
+    measures: SpikesArray | npt.NDArray[np.int_],
     n: Optional[int] = None,
     offset: Optional[int] = None,
     frequency: Optional[float] = None,
@@ -286,7 +303,7 @@ def get_spike_quality(
 def get_true_signal(
     max_value: int,
     n: int,
-    measures: SpikesArray,
+    measures: SpikesArray | npt.NDArray[np.int_],
     measures_qualities: Optional[list[float]] = None,
     offset: Optional[int] = None,
     frequency: Optional[float] = None,

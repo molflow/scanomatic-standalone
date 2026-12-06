@@ -1,5 +1,6 @@
+from collections.abc import Callable
 from time import sleep
-from xmlrpc.server import SimpleXMLRPCServer
+from xmlrpc.server import SimpleXMLRPCRequestHandler, SimpleXMLRPCServer
 
 import scanomatic.generics.decorators as decorators
 from scanomatic.io.logger import get_logger
@@ -7,12 +8,24 @@ from scanomatic.io.logger import get_logger
 
 class Stoppable_RPC_Server:
 
-    def __init__(self, *args, **kwargs):
+    def __init__(
+        self,
+        addr: tuple[str, int],
+        requestHandler: type[SimpleXMLRPCRequestHandler] = SimpleXMLRPCRequestHandler,
+        logRequests: bool = True,
+        allow_none: bool = False,
+        encoding: str | None = None,
+        bind_and_activate: bool = True,
+        use_builtin_types: bool = False,
+    ) -> None:
         self.logger = get_logger("RPC Server")
         self.logger.info(
-            f"Starting server with {args} and {kwargs}",
+            f"Starting server at {addr}",
         )
-        self._server = SimpleXMLRPCServer(*args, **kwargs)
+        self._server = SimpleXMLRPCServer(
+            addr, requestHandler, logRequests, allow_none, encoding,
+            bind_and_activate, use_builtin_types,
+        )
         self._keep_alive = True
         self._running = False
         self._started = False
@@ -21,24 +34,26 @@ class Stoppable_RPC_Server:
     def running(self) -> bool:
         return self._running
 
-    def start(self):
+    def start(self) -> None:
         self.serve_forever()
 
-    def stop(self):
+    def stop(self) -> None:
         self._keep_alive = False
         while self._running:
             sleep(0.1)
 
         self._server.server_close()
 
-    def register_introspection_functions(self):
+    def register_introspection_functions(self) -> None:
         self._server.register_introspection_functions()
 
-    def register_function(self, function, name):
+    def register_function(
+        self, function: Callable[..., str | bool | list[dict[str, object]] | dict[str, object] | tuple[str, ...]], name: str
+    ) -> None:
         self._server.register_function(function, name)
 
     @decorators.threaded
-    def serve_forever(self, poll_interval=0.5):
+    def serve_forever(self, poll_interval: float = 0.5) -> None:
         if self._started:
             self.logger.warning("Can only start server once")
             return

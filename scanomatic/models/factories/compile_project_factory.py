@@ -1,17 +1,16 @@
 import glob
 import os
 import re
-from typing import cast
 
 from scanomatic.generics.abstract_model_factory import (
     AbstractModelFactory,
-    email_serializer
+    email_serializer,
 )
 from scanomatic.models import compile_project_model, fixture_models
 from scanomatic.models.factories import fixture_factories
 
 
-class CompileImageFactory(AbstractModelFactory):
+class CompileImageFactory(AbstractModelFactory[compile_project_model.CompileImageModel]):
     MODEL = compile_project_model.CompileImageModel
     STORE_SECTION_SERIALIZERS = {
         'index': int,
@@ -20,11 +19,8 @@ class CompileImageFactory(AbstractModelFactory):
     }
 
     @classmethod
-    def create(cls, **settings) -> compile_project_model.CompileImageModel:
-        model = cast(
-            compile_project_model.CompileImageModel,
-            super(CompileImageFactory, cls).create(**settings)
-        )
+    def create(cls, **settings: object) -> compile_project_model.CompileImageModel:
+        model = super().create(**settings)
         if not model.time_stamp:
             cls.set_time_stamp_from_path(model)
 
@@ -37,7 +33,7 @@ class CompileImageFactory(AbstractModelFactory):
     def set_time_stamp_from_path(
         cls,
         model: compile_project_model.CompileImageModel,
-    ):
+    ) -> None:
         match = re.search(r'(\d+\.\d+)\.tiff$', model.path)
         if match:
             model.time_stamp = float(match.groups()[0])
@@ -52,7 +48,7 @@ class CompileImageFactory(AbstractModelFactory):
             model.index = int(match.groups()[0])
 
 
-class CompileProjectFactory(AbstractModelFactory):
+class CompileProjectFactory(AbstractModelFactory[compile_project_model.CompileInstructionsModel]):
     MODEL = compile_project_model.CompileInstructionsModel
     _SUB_FACTORIES = {
         compile_project_model.CompileImageModel: CompileImageFactory,
@@ -71,29 +67,31 @@ class CompileProjectFactory(AbstractModelFactory):
     }
 
     @classmethod
-    def create(
-        cls,
-        **settings,
-    ) -> compile_project_model.CompileInstructionsModel:
-        return cast(
-            compile_project_model.CompileInstructionsModel,
-            super(CompileProjectFactory, cls).create(**settings),
-        )
-
-    @classmethod
     def dict_from_path_and_fixture(
         cls,
         path: str,
-        fixture=None,
-        is_local=None,
-        compile_action=compile_project_model.COMPILE_ACTION.Initiate,
-        **kwargs,
-    ) -> dict:
+        fixture: str | None = None,
+        is_local: bool | None = None,
+        compile_action: compile_project_model.COMPILE_ACTION = compile_project_model.COMPILE_ACTION.Initiate,
+        **kwargs: object,
+    ) -> dict[str, object]:
+        model = cls.from_path_and_fixture(path, fixture, is_local, compile_action, **kwargs)
+        return cls.to_dict(model) if model is not None else {}
+
+    @classmethod
+    def from_path_and_fixture(
+        cls,
+        path: str,
+        fixture: str | None = None,
+        is_local: bool | None = None,
+        compile_action: compile_project_model.COMPILE_ACTION = compile_project_model.COMPILE_ACTION.Initiate,
+        **kwargs: object,
+    ) -> compile_project_model.CompileInstructionsModel | None:
         path = path.rstrip("/")
 
         if path != os.path.abspath(path):
             cls.get_logger().error("Not an absolute path, aborting")
-            return {}
+            return None
 
         if is_local is None:
             is_local = not fixture
@@ -105,7 +103,7 @@ class CompileProjectFactory(AbstractModelFactory):
             for i, p in enumerate(sorted(glob.glob(image_path)))
         ]
 
-        return cls.to_dict(cls.create(
+        return cls.create(
             compile_action=compile_action.name,
             images=images,
             fixture_type=(
@@ -115,10 +113,12 @@ class CompileProjectFactory(AbstractModelFactory):
             fixture_name=fixture,
             path=path,
             **kwargs,
-        ))
+        )
 
 
-class CompileImageAnalysisFactory(AbstractModelFactory):
+class CompileImageAnalysisFactory(
+    AbstractModelFactory[compile_project_model.CompileImageAnalysisModel],
+):
     MODEL = compile_project_model.CompileImageAnalysisModel
     _SUB_FACTORIES = {
         compile_project_model.CompileImageModel: CompileImageFactory,
@@ -128,13 +128,3 @@ class CompileImageAnalysisFactory(AbstractModelFactory):
         'image': compile_project_model.CompileImageModel,
         'fixture': fixture_models.FixtureModel
     }
-
-    @classmethod
-    def create(
-        cls,
-        **settings,
-    ) -> compile_project_model.CompileImageAnalysisModel:
-        return cast(
-            compile_project_model.CompileImageAnalysisModel,
-            super(CompileImageAnalysisFactory, cls).create(**settings),
-        )

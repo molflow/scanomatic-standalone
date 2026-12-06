@@ -1,7 +1,6 @@
-from typing import cast
 from scanomatic.generics.abstract_model_factory import (
     AbstractModelFactory,
-    email_serializer
+    email_serializer,
 )
 from scanomatic.models.rpc_job_models import RPCjobModel
 from scanomatic.models.scanning_model import (
@@ -11,11 +10,11 @@ from scanomatic.models.scanning_model import (
     ScannerModel,
     ScannerOwnerModel,
     ScanningAuxInfoModel,
-    ScanningModel
+    ScanningModel,
 )
 
 
-class PlateDescriptionFactory(AbstractModelFactory):
+class PlateDescriptionFactory(AbstractModelFactory[PlateDescription]):
     MODEL = PlateDescription
     STORE_SECTION_SERIALIZERS = {
         'name': str,
@@ -23,12 +22,8 @@ class PlateDescriptionFactory(AbstractModelFactory):
         'description': str
     }
 
-    @classmethod
-    def create(cls, **settings) -> PlateDescription:
-        return super(cls, PlateDescriptionFactory).create(**settings)
 
-
-class ScanningAuxInfoFactory(AbstractModelFactory):
+class ScanningAuxInfoFactory(AbstractModelFactory[ScanningAuxInfoModel]):
     MODEL = ScanningAuxInfoModel
     STORE_SECTION_SERIALIZERS = {
         'stress_level': int,
@@ -40,12 +35,8 @@ class ScanningAuxInfoFactory(AbstractModelFactory):
         'culture_source': CULTURE_SOURCE
     }
 
-    @classmethod
-    def create(cls, **settings) -> ScanningAuxInfoModel:
-        return super(cls, ScanningAuxInfoFactory).create(**settings)
 
-
-class ScanningModelFactory(AbstractModelFactory):
+class ScanningModelFactory(AbstractModelFactory[ScanningModel]):
     MODEL = ScanningModel
     _SUB_FACTORIES = {
         ScanningAuxInfoModel: ScanningAuxInfoFactory,
@@ -77,28 +68,21 @@ class ScanningModelFactory(AbstractModelFactory):
     }
 
     @classmethod
-    def create(cls, **settings) -> ScanningModel:
+    def create(cls, **settings: object) -> ScanningModel:
         if not settings.get('cell_count_calibration_id', None):
             settings['cell_count_calibration_id'] = 'default'
-        return super(cls, ScanningModelFactory).create(**settings)
+        return super().create(**settings)
 
 
-class ScannerOwnerFactory(AbstractModelFactory):
+class ScannerOwnerFactory(AbstractModelFactory[ScannerOwnerModel]):
     MODEL = ScannerOwnerModel
     STORE_SECTION_SERIALIZERS = {
         "id": str,
         "pid": int
     }
 
-    @classmethod
-    def create(cls, **settings) -> ScannerOwnerModel:
-        return cast(
-            ScannerOwnerModel,
-            super(ScannerOwnerFactory, cls).create(**settings),
-        )
 
-
-class ScannerFactory(AbstractModelFactory):
+class ScannerFactory(AbstractModelFactory[ScannerModel]):
     MODEL = ScannerModel
     _SUB_FACTORIES = {
         ScannerOwnerModel: ScannerOwnerFactory,
@@ -120,8 +104,11 @@ class ScannerFactory(AbstractModelFactory):
     }
 
     @classmethod
-    def create(cls, **settings) -> ScannerModel:
-        return cast(
-            ScannerModel,
-            super(ScannerFactory, cls).create(**settings),
-        )
+    def create(cls, **settings: object) -> ScannerModel:
+        owner = settings.get('owner')
+        if isinstance(owner, RPCjobModel):
+            del settings['owner']
+            scanner = super().create(**settings)
+            scanner.owner = owner
+            return scanner
+        return super().create(**settings)

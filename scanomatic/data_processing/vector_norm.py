@@ -2,7 +2,7 @@ import itertools
 from enum import Enum
 
 import numpy as np
-from scipy.signal.windows import gaussian  # type: ignore
+from scipy.signal.windows import gaussian
 
 
 class PositionOffset(Enum):
@@ -36,7 +36,7 @@ def get_reference_position_selector(
 def get_reference_position_filter(
     plate_shape: tuple[int, ...],
     position_selector: np.ndarray = get_reference_position_selector(),
-):
+) -> np.ndarray:
 
     return np.tile(
         position_selector,
@@ -49,12 +49,14 @@ def get_reference_position_filter(
 
 def get_best_reference_for_experiments(
     plate: np.ndarray,
-    reference_position_filter=None,
+    reference_position_filter: np.ndarray | None = None,
     distance_matrix: np.ndarray = get_distance_matrix(),
     scale_references: bool = False,
 ) -> np.ndarray:
 
-    def most_stable(curves, reference_weights, reference_filter):
+    def most_stable(
+        curves: np.ndarray, reference_weights: np.ndarray, reference_filter: np.ndarray
+    ) -> np.ndarray:
         positions = np.array(list(zip(*np.where(reference_filter))))
         sums = np.zeros((positions.shape[0],))
         for i, pos in enumerate(positions):

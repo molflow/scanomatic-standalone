@@ -88,7 +88,7 @@ Run the frontend checks with `npm run lint` and `npm test`. The Dev Container pr
 
 #### Type checking
 
-Run `uv run --no-sync ty check scanomatic tests` for a local check. The check reports existing diagnostics. The pull request workflow rejects increases in the diagnostic count relative to the base commit.
+After developer setup, run `uv run --no-sync ty check` and `uv run --no-sync ruff check`. Local runs, tox and CI read the same settings from `pyproject.toml`. ty checks Python files from the repository root, including the application, tests, tools and new service directories. Every ty rule is enabled as an error. Ruff requires argument and return annotations and flags explicit `Any` in function signatures.
 
 #### System tests
 

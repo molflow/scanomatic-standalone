@@ -1,4 +1,7 @@
+from __future__ import annotations
+
 import os
+from collections.abc import Sequence
 from subprocess import call
 from threading import Thread
 from time import sleep
@@ -11,23 +14,24 @@ from scanomatic.io.paths import Paths
 from scanomatic.models.analysis_model import (
     IMAGE_ROTATIONS,
     AnalysisFeatures,
-    AnalysisModel
+    AnalysisModel,
 )
 from scanomatic.models.compile_project_model import CompileImageAnalysisModel
-from scanomatic.models.factories.analysis_factories import (
-    AnalysisFeaturesFactory
-)
+from scanomatic.models.factories.analysis_factories import AnalysisFeaturesFactory
+from scanomatic.models.fixture_models import FixturePlateModel
 
 from . import grid_array
 from .grayscale import get_grayscale
-from .image_basics import load_image_to_numpy
 from .grayscale_detection import is_valid_grayscale
+from .image_basics import load_image_to_numpy
 
 
 def _get_init_features(
     grid_arrays: dict[int, grid_array.GridArray],
-) -> AnalysisFeatures:
-    def length_needed(keys):
+) -> AnalysisFeatures[
+    tuple[AnalysisFeatures[set[AnalysisFeatures[grid_array.CellFeatures]]] | None, ...]
+]:
+    def length_needed(keys: Sequence[int]) -> int:
 
         return max(keys) + 1
 
@@ -47,7 +51,7 @@ class ProjectImage:
         self,
         analysis_model: AnalysisModel,
         first_pass_results: CompilationResults,
-    ):
+    ) -> None:
         """
         :param analysis_model: The model
         :param first_pass_results: The results of project compilation
@@ -68,10 +72,10 @@ class ProjectImage:
         self.features = _get_init_features(self._grid_arrays)
 
     @property
-    def active_plates(self):
+    def active_plates(self) -> int:
         return len(self._grid_arrays)
 
-    def __getitem__(self, key):
+    def __getitem__(self, key: int) -> grid_array.GridArray:
 
         return self._grid_arrays[key]
 
@@ -104,91 +108,50 @@ class ProjectImage:
         return grid_arrays
 
     @property
-    def image_inclusions(self):
+    def image_inclusions(self) -> dict[int, set[int]]:
         all_images = set(self._first_pass_results.keys())
         highest_index_plus_one = 0 if not all_images else max(all_images) + 1
 
-        if self._analysis_model.plate_image_inclusion is None:
+        instructions = self._analysis_model.plate_image_inclusion
+        if instructions is None:
+            return {plate: all_images for plate in self._grid_arrays}
 
-            self._logger.info(
-                "No plate specific image inclusion assumes all plate included for images {0}".format(  # noqa: E501
-                    all_images,
-                ),
-            )
-            return {k: all_images for k in self._grid_arrays}
+        for plate, instruction in enumerate(instructions):
+            if instruction and plate not in self._grid_arrays:
+                self._logger.warning(f"Image selection refers to absent plate {plate}")
 
-        else:
+        included = {}
+        for plate in self._grid_arrays:
+            instruction = instructions[plate] if plate < len(instructions) else None
+            if not instruction:
+                included[plate] = all_images
+                continue
 
-            ret = {}
-            platewise_len = len(self._analysis_model.plate_image_inclusion)
+            selected = set()
+            try:
+                for interval in instruction.split(","):
+                    start, end = interval.strip().split("-")
+                    selected.update(range(
+                        int(start) if start.strip() else 0,
+                        int(end) + 1 if end.strip() else highest_index_plus_one,
+                    ))
+            except ValueError:
+                self._logger.error(
+                    f"Malformed image selection {instruction!r} for plate {plate}; "
+                    "excluding plate from analysis"
+                )
+                selected.clear()
+            included[plate] = selected
+        return included
 
-            for i in range(
-                max(list(self._grid_arrays.keys()), platewise_len)
-            ):
-                if i not in self._grid_arrays or i < 0 or i >= platewise_len:
-                    if platewise_len > i > 0:
-                        if (
-                            self._analysis_model.plate_image_inclusion[i]
-                            is not None
-                        ):
-                            self._logger.warning(
-                                f"There's a image selection for plate index {i}, but this plate does not exist",  # noqa: E501
-                            )
-                    else:
-                        self._logger.warning(
-                            f"Plate index {i} has no instructions for inclusion of images, assuming all included",  # noqa: E501
-                        )
-                        ret[i] = all_images
-
-                else:
-                    ret[i] = set()
-                    instruction = (
-                        self._analysis_model.plate_image_inclusion[i]
-                    )
-                    instruction = [
-                        [val.strip() for val in part.strip().split("-")]
-                        for part in instruction.split(",")
-                    ]
-
-                    if not all(len(part) == 2 for part in instruction):
-                        self._logger.error(
-                            "Malformed plate inclusion settings: '{0}'".format(
-                                self._analysis_model.plate_image_inclusion[i]
-                            )
-                            + " Plate excluded from analysis"
-                        )
-
-                        continue
-
-                    try:
-                        instruction = [
-                            (
-                                int(start) if start else 0, int(end) + 1
-                                if end else highest_index_plus_one
-                            )
-                            for start, end in instruction
-                        ]
-                    except ValueError:
-                        self._logger.error(
-                            "Plate inclusion setting contains non-ints {0}".format(  # noqa: E501
-                                instruction
-                            )
-                            + " Plate excluded from analysis"
-                        )
-                        continue
-
-                    for start, end in instruction:
-                        ret[i].update(list(range(start, end)))
-
-            return ret
-
-    def _plate_is_analysed(self, index) -> bool:
+    def _plate_is_analysed(self, index: int) -> bool:
         return (
             not self._analysis_model.suppress_non_focal
-            or index == self._analysis_model.focus_position[0]
+            or (self._analysis_model.focus_position is not None
+                and index == self._analysis_model.focus_position[0])
         )
 
-    def _get_index_for_gridding(self):
+    def _get_index_for_gridding(self) -> int:
         if self._analysis_model.grid_images:
             pos = max(self._analysis_model.grid_images)
             if pos >= len(self._first_pass_results):
@@ -199,7 +162,7 @@ class ProjectImage:
 
         return pos
 
-    def set_grid(self):
+    def set_grid(self) -> bool:
         """Sets grids if same index for everyone"""
 
         if self._analysis_model.plate_image_inclusion is not None:
@@ -214,7 +177,9 @@ class ProjectImage:
             image_model,
         )
 
-    def set_grid_plates(self, plate_indices, image_model):
+    def set_grid_plates(
+        self, plate_indices: Sequence[int], image_model: CompileImageAnalysisModel | None
+    ) -> bool:
 
         if image_model is None:
             self._logger.critical("No image model to grid on")
@@ -353,7 +318,7 @@ class ProjectImage:
 
         return True
 
-    def load_image(self, path):
+    def load_image(self, path: str) -> None:
         if path == self._im_path_as_requested:
             self._logger.info("Image was already loaded")
             return
@@ -402,11 +367,11 @@ class ProjectImage:
         self.validate_rotation()
         self._convert_to_grayscale()
 
-    def _convert_to_grayscale(self):
-        if self.im.ndim == 3:
+    def _convert_to_grayscale(self) -> None:
+        if self.im is not None and self.im.ndim == 3:
             self.im = np.dot(self.im[..., :3], [0.299, 0.587, 0.144])
 
-    def validate_rotation(self):
+    def validate_rotation(self) -> None:
 
         pass
 
@@ -415,21 +380,25 @@ class ProjectImage:
         """The currently loaded image's rotation considered as first dimension
         of image array being image rows
         """
-        if not self._im_loaded:
+        if not self._im_loaded or self.im is None:
             return IMAGE_ROTATIONS.Unknown
         elif self.im.shape[0] > self.im.shape[1]:
             return IMAGE_ROTATIONS.Portrait
         else:
             return IMAGE_ROTATIONS.Landscape
 
-    def get_im_section(self, plate_model, im=None):
-        def _flip_axis(a, b):
+    def get_im_section(
+        self, plate_model: FixturePlateModel, im: np.ndarray | None = None
+    ) -> np.ndarray | None:
+        def _flip_axis(a: list[int], b: list[int]) -> tuple[list[int], list[int]]:
 
             return b, a
 
-        def _bound(bounds, a, b):
+        def _bound(
+            bounds: Sequence[int], a: Sequence[int], b: Sequence[int]
+        ) -> tuple[tuple[int, int], tuple[int, int]]:
 
-            def bounds_check(bound, val):
+            def bounds_check(bound: int, val: int) -> int:
 
                 if 0 <= val < bound:
                     return val
@@ -449,11 +418,10 @@ class ProjectImage:
                 ),
             )
 
-        if not im:
-            if self._im_loaded:
-                im = self.im
-            else:
-                return
+        if im is None:
+            if not self._im_loaded or self.im is None:
+                return None
+            im = self.im
 
         x = sorted((plate_model.x1, plate_model.x2))
         y = sorted((plate_model.y1, plate_model.y2))
@@ -469,17 +437,15 @@ class ProjectImage:
         return self._flip_short_dimension(section, im.shape)
 
     @staticmethod
-    def _flip_short_dimension(section, im_shape):
+    def _flip_short_dimension(section: np.ndarray, im_shape: tuple[int, ...]) -> np.ndarray:
 
         short_dim = [p == min(im_shape) for
                      p in im_shape].index(True)
 
-        def get_slicer(idx):
+        def get_slicer(idx: int) -> slice:
             if idx == short_dim:
-                # noinspection PyTypeChecker
                 return slice(None, None, -1)
             else:
-                # noinspection PyTypeChecker
                 return slice(None)
 
         slicer = []
@@ -488,14 +454,14 @@ class ProjectImage:
 
         return section[tuple(slicer)]
 
-    def _set_current_grid_move(self, d1, d2):
+    def _set_current_grid_move(self, d1: int, d2: int) -> None:
         self._grid_corrections = np.array((d1, d2))
 
-    def clear_features(self):
+    def clear_features(self) -> None:
         for grid_arr in self._grid_arrays.values():
             grid_arr.clear_features()
 
-    def analyse(self, image_model: CompileImageAnalysisModel):
+    def analyse(self, image_model: CompileImageAnalysisModel) -> None:
         self.load_image(image_model.image.path)
         self._logger.info("Image loaded")
         if self._im_loaded is False:
@@ -538,7 +504,10 @@ class ProjectImage:
                 grid_arrays_processed.add(plate.index)
                 im = self.get_im_section(plate)
                 grid_arr = self._grid_arrays[plate.index]
-                grid_arr.analyse(im, image_model)
+                if im is None:
+                    grid_arr.clear_features()
+                else:
+                    grid_arr.analyse(im, image_model)
                 """
                 t = Thread(target=grid_arr.analyse, args=(im, image_model))
                 t.start()

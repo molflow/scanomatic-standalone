@@ -1,3 +1,4 @@
+from collections.abc import Sequence
 
 import numpy as np
 import numpy.typing as npt
@@ -15,7 +16,7 @@ class SignalError(Exception):
     pass
 
 
-def get_position_of_spike(spike, signal_start, frequency: float) -> float:
+def get_position_of_spike(spike: float, signal_start: float, frequency: float) -> float:
     """
     Gives the spike position as a float point indicating which signal it
     is relative the signal start.
@@ -31,18 +32,19 @@ def get_position_of_spike(spike, signal_start, frequency: float) -> float:
     return (spike - signal_start) / frequency
 
 
-def move_signal(signals, shifts, frequencies=None, freq_offset=1):
+def move_signal(
+    signals: list[list[float]],
+    shifts: Sequence[float],
+    frequencies: Sequence[float] | None = None,
+    freq_offset: int = 1,
+) -> list[list[float]] | None:
     if len(shifts) != len(signals):
         _logger.error("1st Dimension missmatch between signal and shift-list")
         return None
 
     else:
         if frequencies is None:
-            frequencies = [None] * len(shifts)
-            for i in range(len(shifts)):
-                frequencies[i] = (
-                    np.array(signals[i][1:]) - np.array(signals[i][:-1])
-                ).mean()
+            frequencies = [float(np.diff(signal).mean()) for signal in signals]
 
         for i, s in enumerate(map(int, shifts)):
             if s != 0:
@@ -179,11 +181,11 @@ def _get_orphans(X: np.ndarray, shortX: np.ndarray) -> np.ndarray:
 
 
 def get_offset_quality(
-    s,
+    s: np.ndarray,
     offset: int,
     expected_spikes: int,
     wl: float,
-    raw_signal,
+    raw_signal: np.ndarray,
 ) -> float:
     # Get the ideal signal from parameters
     ideal_signal = np.arange(expected_spikes) * wl + offset
@@ -211,7 +213,7 @@ def get_offset_quality(
     return q.sum()
 
 
-def _get_wave_length_and_errors(s) -> tuple[float, float]:
+def _get_wave_length_and_errors(s: np.ndarray) -> tuple[float, np.ndarray]:
 
     diff = np.subtract.outer(s, s)
     # -1 gets step to the right
@@ -239,11 +241,11 @@ def _get_wave_length_and_errors(s) -> tuple[float, float]:
 
 
 def _insert_spikes_where_missed(
-    s,
-    s_error,
+    s: np.ndarray,
+    s_error: np.ndarray,
     expected_spikes: int,
     wl: float,
-):
+) -> np.ndarray:
     # Get distances in terms of k waves:
     k_wave_d = np.arange(expected_spikes) * wl
 
@@ -269,10 +271,10 @@ def _insert_spikes_where_missed(
 
 
 def _remove_false_inter_spikes(
-    s,
+    s: np.ndarray,
     expected_spikes: int,
     wl: float,
-):
+) -> np.ndarray:
 
     # Get distances in terms of k waves:
     k_wave_d = np.arange(expected_spikes) * wl
@@ -292,11 +294,11 @@ def _remove_false_inter_spikes(
 
 
 def _get_candidate_validation(
-    s,
-    s_error,
+    s: np.ndarray,
+    s_error: np.ndarray,
     expected_spikes: int,
     raw_signal: np.ndarray,
-):
+) -> np.ndarray:
     # Get goodness of distances
     goodness1 = convolve(
         s_error,
@@ -354,10 +356,10 @@ def _get_candidate_validation(
 
 
 def get_best_signal_candidates_and_wave_length(
-    s,
+    s: np.ndarray,
     expected_spikes: int,
     raw_signal: np.ndarray,
-):
+) -> tuple[np.ndarray, float]:
     # We might rewrite the signal and should not mess with original
     s = s.copy()
 
@@ -385,7 +387,7 @@ def get_best_signal_candidates_and_wave_length(
 def get_grid_signal(
     raw_signal: np.ndarray,
     expected_spikes: int,
-):
+) -> tuple[np.ndarray, float]:
     """Gives grid signals according to number of expected spikes
     (rows or columns) on 1D raw signal"""
 

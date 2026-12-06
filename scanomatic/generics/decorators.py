@@ -1,46 +1,51 @@
 import datetime
 import multiprocessing
 import time
+from collections.abc import Callable, Iterable, Mapping
 from inspect import ismethod
-from threading import Thread
 from multiprocessing.synchronize import RLock
+from threading import Thread
+from typing import Concatenate, ParamSpec, TypeVar
 
 from scanomatic.io.logger import get_logger
+
+P = ParamSpec("P")
+R = TypeVar("R")
+T = TypeVar("T")
 
 
 class UnknownLock(KeyError):
     pass
 
 
-def _get_id_tuple(f, args, kwargs, mark=object()):
-    ids = [id(f)]
-    for arg in args:
-        ids.append(id(arg))
-    ids.append(id(mark))
-    for k, v in kwargs:
-        ids.append(k)
-        ids.append(id(v))
+def _get_id_tuple(
+    f: object,
+    args: Iterable[object],
+    kwargs: Mapping[str, object],
+    mark: object = object(),
+) -> tuple[int | str, ...]:
+    ids: list[int | str] = [id(f), *(id(arg) for arg in args), id(mark)]
+    for key, value in kwargs.items():
+        ids.extend((key, id(value)))
     return tuple(ids)
 
 
-_MEMOIZED = {}
+def memoize(f: Callable[P, R]) -> Callable[P, R]:
+    cache: dict[tuple[int | str, ...], R] = {}
 
-
-def memoize(f):
-    def memoized(*args, **kwargs):
+    def memoized(*args: P.args, **kwargs: P.kwargs) -> R:
         key = _get_id_tuple(f, args, kwargs)
-        if key not in _MEMOIZED:
-            _MEMOIZED[key] = f(*args, **kwargs)
-        return _MEMOIZED[key]
+        if key not in cache:
+            cache[key] = f(*args, **kwargs)
+        return cache[key]
     return memoized
 
 
 _TIME_LOGGER = get_logger("Time It")
 
 
-def timeit(f):
-
-    def timer(*args, **kwargs):
+def timeit(f: Callable[P, R]) -> Callable[P, R]:
+    def timer(*args: P.args, **kwargs: P.kwargs) -> R:
         t = time.time()
         _TIME_LOGGER.info("Calling {0}".format(f))
         ret = f(*args, **kwargs)
@@ -53,97 +58,56 @@ def timeit(f):
     return timer
 
 
-_PATH_LOCK: dict[str, RLock] = {}
+_PATH_LOCK: dict[object, RLock] = {}
 
 
-def path_lock(f):
+def path_lock(f: Callable[P, R]) -> Callable[P, R]:
+    path_index = 1 if ismethod(f) else 0
 
-    def _acquire(path):
-        global _PATH_LOCK
+    def locking_wrapper(*args: P.args, **kwargs: P.kwargs) -> R:
+        path = kwargs["path"] if "path" in kwargs else args[path_index]
         try:
-            while not _PATH_LOCK[path].acquire(False):
-                time.sleep(0.05)
+            lock = _PATH_LOCK[path]
         except KeyError:
-            raise UnknownLock(
-                "Path '{0}' not registered by {1}".format(
-                    path,
-                    register_path_lock,
-                )
-            )
-
-    def locking_wrapper_method(self_cls, path, *args, **kwargs):
-        global _PATH_LOCK
-        _acquire(path)
-        ret = f(self_cls, path, *args, **kwargs)
-        _PATH_LOCK[path].release()
-        return ret
-
-    def locking_wrapper_function(path, *args, **kwargs):
-        global _PATH_LOCK
-        _acquire(path)
-        try:
-            result = f(path, *args, **kwargs)
-        except Exception as e:
-            _PATH_LOCK[path].release()
-            raise e
-        _PATH_LOCK[path].release()
-        return result
-
-    if ismethod(f):
-        return locking_wrapper_method
-    else:
-        return locking_wrapper_function
-
-
-def register_path_lock(path):
-    global _PATH_LOCK
-    _PATH_LOCK[path] = multiprocessing.RLock()
-
-
-_TYPE_LOCK = {}
-
-
-def register_type_lock(object_instance):
-    global _TYPE_LOCK
-    _TYPE_LOCK[type(object_instance)] = multiprocessing.RLock()
-
-
-def type_lock(f):
-    def _acquire(object_type):
-        global _TYPE_LOCK
-        try:
-            while not _TYPE_LOCK[object_type].acquire():
-                time.sleep(0.05)
-        except KeyError:
-            raise UnknownLock("{0} never registered by {1}".format(
-                object_type,
-                register_type_lock,
-            ))
-
-    def locking_wrapper(self, *args, **kwargs):
-        global _TYPE_LOCK
-        object_type = type(self)
-        _acquire(object_type)
-        try:
-            result = f(self, *args, **kwargs)
-        except Exception as e:
-            get_logger("Type Lock").critical(
-                "Something failed attempting to call {0} with '{1}' as args and '{2}' as kwargs".format(  # noqa: E501
-                    f,
-                    args,
-                    kwargs,
-                ))
-            _TYPE_LOCK[object_type].release()
-            raise e
-        _TYPE_LOCK[object_type].release()
-        return result
+            raise UnknownLock(f"Path '{path}' not registered by {register_path_lock}")
+        with lock:
+            return f(*args, **kwargs)
 
     return locking_wrapper
 
 
-def threaded(f):
+def register_path_lock(path: str) -> None:
+    _PATH_LOCK[path] = multiprocessing.RLock()
 
-    def _threader(*args, **kwargs):
+
+_TYPE_LOCK: dict[type, RLock] = {}
+
+
+def register_type_lock(object_instance: object) -> None:
+    _TYPE_LOCK[type(object_instance)] = multiprocessing.RLock()
+
+
+def type_lock(f: Callable[Concatenate[T, P], R]) -> Callable[Concatenate[T, P], R]:
+    def locking_wrapper(self: T, /, *args: P.args, **kwargs: P.kwargs) -> R:
+        object_type = type(self)
+        try:
+            lock = _TYPE_LOCK[object_type]
+        except KeyError:
+            raise UnknownLock(f"{object_type} never registered by {register_type_lock}")
+        with lock:
+            try:
+                return f(self, *args, **kwargs)
+            except Exception:
+                get_logger("Type Lock").critical(
+                    f"Something failed attempting to call {f} with '{args}' as args and '{kwargs}' as kwargs"
+                )
+                raise
+
+    return locking_wrapper
+
+
+def threaded(f: Callable[P, object]) -> Callable[P, None]:
+    def _threader(*args: P.args, **kwargs: P.kwargs) -> None:
         thread = Thread(target=f, args=args, kwargs=kwargs)
         thread.start()
 

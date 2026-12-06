@@ -4,17 +4,16 @@ from typing import Optional
 
 import numpy as np
 from numpy.lib.stride_tricks import as_strided
-from scipy.ndimage import gaussian_filter1d  # type: ignore
-from scipy.signal import convolve2d  # type: ignore
+from scipy.ndimage import gaussian_filter1d
+from scipy.signal import convolve2d
 
 from scanomatic.generics.maths import mid50_mean as iqr_mean
+from scanomatic.image_analysis import signal
+from scanomatic.image_analysis.exceptions import GrayscaleError
+from scanomatic.image_analysis.grayscale import Grayscale
 from scanomatic.io.logger import get_logger
 from scanomatic.io.paths import Paths
 from scanomatic.models.fixture_models import GrayScaleAreaModel
-from scanomatic.image_analysis.grayscale import Grayscale
-from scanomatic.image_analysis import signal
-from scanomatic.image_analysis.exceptions import GrayscaleError
-
 
 ORTH_EDGE_T = 0.2
 ORTH_T1 = 0.15
@@ -173,7 +172,7 @@ def get_para_trimmed_slice(
 def get_grayscale_im_section(
     im: np.ndarray,
     grayscale_model: GrayScaleAreaModel,
-    scale=1.0,
+    scale: float = 1.0,
 ) -> np.ndarray:
     try:
         return im[

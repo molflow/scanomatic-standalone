@@ -1,18 +1,24 @@
+from __future__ import annotations
+
 import operator
 from collections.abc import Iterator
 from enum import Enum
-from typing import Optional, Union, cast
+from typing import TYPE_CHECKING, Optional, Union, cast
 
 import numpy as np
-from scipy.signal import convolve  # type: ignore
-from scipy.signal.windows import gaussian  # type: ignore
-from scipy.ndimage import (  # type: ignore
-    binary_closing, generic_filter, label,
+from scipy.ndimage import (
+    binary_closing,
+    generic_filter,
+    label,
 )
+from scipy.signal import convolve
+from scipy.signal.windows import gaussian
 
-
-from scanomatic.models.phases_models import SegmentationModel
 from scanomatic.data_processing.convolution import FilterArray
+from scanomatic.models.phases_models import SegmentationModel
+
+if TYPE_CHECKING:
+    from scanomatic.data_processing.phenotyper import Phenotyper
 
 __EMPTY_FILT = np.array([]).astype(bool)
 
@@ -150,7 +156,7 @@ def is_undetermined(phase_type: CurvePhases) -> bool:
 def segment(
     segmentation_model: SegmentationModel,
     thresholds: Optional[ThresholdsDict] = None,
-):
+) -> Iterator[None]:
     """Iteratively segments a log2_curve into its component CurvePhases
 
     Args:
@@ -223,7 +229,7 @@ def _align_derivative(values: np.ndarray, scan_count: int) -> np.ma.MaskedArray:
 
 
 def get_data_needed_for_segmentation(
-    phenotyper_object,
+    phenotyper_object: Phenotyper,
     plate: int,
     pos: tuple[int, int],
     thresholds: ThresholdsDict,
@@ -253,10 +259,12 @@ def get_data_needed_for_segmentation(
 
     model.plate = plate
     model.pos = pos
+    if phenotyper_object.smooth_growth_data is None:
+        raise ValueError("Growth curves must be smoothed before segmentation")
     model.log2_curve = np.ma.masked_invalid(
         np.log2(phenotyper_object.smooth_growth_data[plate][pos]),
     )
-    model.times = cast(np.ndarray, phenotyper_object.times)
+    model.times = phenotyper_object.times
 
     slopes = phenotyper_object.get_derivative(plate, pos)
     scan_count = model.times.size
@@ -289,7 +297,7 @@ def get_data_needed_for_segmentation(
     ).astype(int) * CurvePhases.Undetermined.value
 
     # Determine second derivative signs
-    model.d2yd2t_signs = cast(np.ndarray, np.sign(model.d2yd2t.filled(0)))
+    model.d2yd2t_signs = np.sign(model.d2yd2t.filled(0))
     if not model.d2yd2t.mask.all():
         model.d2yd2t_signs[
             np.abs(model.d2yd2t)
@@ -298,7 +306,7 @@ def get_data_needed_for_segmentation(
         ] = 0
 
     # Determine first derivative signs for flatness questions
-    model.dydt_signs = cast(np.ndarray, np.sign(model.dydt.filled(0)))
+    model.dydt_signs = np.sign(model.dydt.filled(0))
     model.dydt_signs[
         np.abs(model.dydt)
         < thresholds[Thresholds.FlatlineSlopRequirement]
@@ -308,11 +316,11 @@ def get_data_needed_for_segmentation(
 
 
 def get_curve_classification_in_steps(
-    phenotyper,
+    phenotyper: Phenotyper,
     plate: int,
-    position,
+    position: tuple[int, int],
     thresholds: Optional[ThresholdsDict] = None,
-):
+) -> tuple[list[np.ndarray], SegmentationModel]:
     if thresholds is None:
         thresholds = DEFAULT_THRESHOLDS
 
@@ -331,7 +339,7 @@ def get_curve_classification_in_steps(
     return states, model
 
 
-def _get_flanks(phases, filt: FilterArray):
+def _get_flanks(phases: np.ndarray, filt: FilterArray) -> tuple[int | None, int | None]:
 
     n = filt.sum()
     if n == 0:
@@ -351,7 +359,7 @@ def _get_flanks(phases, filt: FilterArray):
         return None, None
 
 
-def _fill_undefined_gaps(phases):
+def _fill_undefined_gaps(phases: np.ndarray) -> None:
     """Fills in undefined gaps if same phase on each side
 
     Maximum gap size is 1
@@ -387,7 +395,7 @@ def _fill_undefined_gaps(phases):
 
 def _get_candidate_segment(
     complex_segment: np.ndarray,
-    test_value=True,
+    test_value: int = True,
 ) -> Iterator[np.ndarray]:
     """While complex_segment contains any test_value the first
     segment of such will be returned as a boolean array
@@ -404,12 +412,12 @@ def _get_candidate_segment(
             break
 
 
-def classifier_flat(model: SegmentationModel):
+def classifier_flat(model: SegmentationModel) -> tuple[CurvePhases, FilterArray]:
     model.dydt_signs = cast(np.ndarray, model.dydt_signs)
     return CurvePhases.Flat, _bridge_candidates(model.dydt_signs == 0)
 
 
-def _set_flat_segments(model: SegmentationModel, thresholds: ThresholdsDict):
+def _set_flat_segments(model: SegmentationModel, thresholds: ThresholdsDict) -> None:
     model.phases = cast(np.ndarray, model.phases)
     model.phases[...] = CurvePhases.UndeterminedNonFlat.value
     _, flats = classifier_flat(model)
@@ -422,7 +430,7 @@ def get_tangent_proximity(
     model: SegmentationModel,
     loc: int,
     thresholds: ThresholdsDict,
-):
+) -> FilterArray:
     # Getting back the sign and values for linear model
     model.dydt = cast(np.ndarray, model.dydt)
     model.log2_curve = cast(np.ndarray, model.log2_curve)
@@ -446,10 +454,10 @@ def get_tangent_proximity(
 
 def _validate_linear_non_flat_phase(
     model: SegmentationModel,
-    elected,
-    phase,
+    elected: FilterArray,
+    phase: CurvePhases,
     thresholds: ThresholdsDict,
-):
+) -> bool:
     if (
         phase is CurvePhases.Undetermined
         or elected.sum() < thresholds[Thresholds.NonFlatLinearMinimumLength]
@@ -513,7 +521,7 @@ def classifier_nonflat_linear(
     model: SegmentationModel,
     thresholds: ThresholdsDict,
     filt: FilterArray,
-):
+) -> tuple[CurvePhases, FilterArray, bool]:
     """
 
     Args:
@@ -646,7 +654,7 @@ def classifier_nonflat_linear(
 def _set_nonflat_linear_segment(
     model: SegmentationModel,
     thresholds: ThresholdsDict,
-):
+) -> FilterArray:
     """
 
     Args:
@@ -693,6 +701,8 @@ def _set_nonflat_linear_segment(
     # TODO: Note that it can cause an issue if log2_curve is very wack, could
     # merge two segments that shouldn't be Probably extremely unlikely
     op1 = operator.le if phase is CurvePhases.Collapse else operator.ge
+    if model.dydt_signs is None:
+        raise ValueError("Phase classification requires first derivative signs")
     filt &= op1(model.dydt_signs, 0)
 
     # Set the detected phase
@@ -708,7 +718,9 @@ def _set_nonflat_linear_segment(
     return (border_candidates == loc_label) - elected
 
 
-def _get_candidate_lengths_and_edges(candidates: np.ndarray):
+def _get_candidate_lengths_and_edges(
+    candidates: np.ndarray,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     kernel = [-1, 1]
     edges = convolve(candidates, kernel, mode='same')
     lefts, = np.where(edges == -1)
@@ -720,8 +732,8 @@ def _get_candidate_lengths_and_edges(candidates: np.ndarray):
 
 def _bridge_candidates(
     candidates: np.ndarray,
-    structure=(True, True, True, True, True),
-):
+    structure: tuple[bool, ...] | np.ndarray = (True, True, True, True, True),
+) -> FilterArray:
 
     return (
         binary_closing(candidates.astype(bool), structure=structure)
@@ -734,7 +746,7 @@ def classifier_nonlinear(
     thresholds: ThresholdsDict,
     filt: np.ndarray,
     test_edge: PhaseEdge,
-):
+) -> tuple[CurvePhases, FilterArray]:
     """ Classifies non-linear segments
 
     Args:
@@ -778,6 +790,8 @@ def classifier_nonlinear(
     else:
         op2 = operator.le
 
+    if model.dydt_signs is None or model.d2yd2t_signs is None:
+        raise ValueError("Phase classification requires first and second derivative signs")
     candidates = filt & op1(model.dydt_signs, 0) & op2(model.d2yd2t_signs, 0)
     candidates = generic_filter(
         candidates,
@@ -941,7 +955,7 @@ def _classify_non_linear_segment_type(
     dydt_section: np.ndarray,
     d2yd2t_section: np.ndarray,
     thresholds: ThresholdsDict,
-):
+) -> CurvePhases:
     """Classifies non linear segment
 
     Args:
@@ -994,7 +1008,7 @@ def _classify_non_linear_segment_type(
         return CurvePhases.Undetermined
 
 
-def _custom_filt(v: FilterArray, max_gap: int = 3, min_length: float = 3):
+def _custom_filt(v: FilterArray, max_gap: int = 3, min_length: float = 3) -> bool | np.bool_:
     w, = np.where(v)
     if not w.any():
         return False
@@ -1011,7 +1025,9 @@ def _custom_filt(v: FilterArray, max_gap: int = 3, min_length: float = 3):
 def get_linear_non_flat_extension_per_position(
     model: SegmentationModel,
     thresholds: ThresholdsDict,
-):
+) -> tuple[np.ndarray, dict[int, FilterArray]]:
+    if model.phases is None:
+        raise ValueError("Cannot extend phases before segmentation")
     filt = (model.phases != CurvePhases.Flat.value)
     if isinstance(filt, np.ma.masked_array):
         filt = filt.filled(False)
@@ -1050,7 +1066,7 @@ def get_barad_dur_towers(
     extension_lengths: np.ndarray,
     filt: FilterArray,
     thresholds: ThresholdsDict,
-):
+) -> tuple[np.ndarray | None, int]:
 
     peaks = np.hstack((
         [0],
@@ -1127,7 +1143,7 @@ def set_nonflat_linearity_segments(
         thresholds,
     )
 
-    if n_candidates == 0:
+    if labeled_candidates is None or n_candidates == 0:
         return model
 
     for candidate in range(1, n_candidates + 1):

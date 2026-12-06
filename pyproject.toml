@@ -42,12 +42,12 @@ dependencies = [
   "openpyxl>=3.1.5,<4.0.0",
   "python-nmap==0.7.1",
   "werkzeug==2.0.2",
+  "pydantic>=2.12,<3",
 ]
 
 [project.optional-dependencies]
 test = [
   "mock==4.0.3",
-  "pydantic>=2.12,<3",
   "pytest==7.2.0",
   "pytest-cov==4.0.0",
   "pytest-flask==1.2.0",
@@ -68,7 +68,6 @@ typecheck = [
 ]
 dev = [
   "mock==4.0.3",
-  "pydantic>=2.12,<3",
   "pandas-stubs==1.5.3.230321",
   "pytest-cov==4.0.0",
   "pytest-docker<3.0.0",
@@ -89,6 +88,18 @@ dev = [
 [project.scripts]
 scan-o-matic = "scanomatic.cli:scan_o_matic_main"
 scan-o-matic_server = "scanomatic.cli:scan_o_matic_server_main"
+
+[tool.ruff.lint]
+extend-select = ["ANN"]
+
+[tool.ty.rules]
+all = "error"
+
+[tool.ty.analysis]
+respect-type-ignore-comments = false
+
+[tool.ty.terminal]
+error-on-warning = true
 
 [tool.uv.build-backend]
 module-root = ""

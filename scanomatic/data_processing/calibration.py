@@ -1,21 +1,33 @@
+from __future__ import annotations
+
 import re
-from collections import namedtuple
-from collections.abc import Callable
+from collections.abc import Callable, Iterator, Sequence
 from enum import Enum
-from typing import Any, Optional, Union
+from functools import wraps
+from typing import (
+    Literal,
+    NamedTuple,
+    NotRequired,
+    Optional,
+    ParamSpec,
+    Protocol,
+    TypedDict,
+    TypeVar,
+)
 from uuid import uuid1
 
 import numpy as np
-from scipy.optimize import leastsq  # type: ignore
-from scipy.stats import linregress  # type: ignore
+from scipy.optimize import leastsq
+from scipy.stats import linregress
 
 from scanomatic.generics.maths import mid50_mean
-from scanomatic.image_analysis.image_basics import (
-    Image_Transpose,
-    load_image_to_numpy
-)
+from scanomatic.image_analysis.image_basics import Image_Transpose, load_image_to_numpy
 from scanomatic.io.ccc_data import (
+    CalibrationEntry,
     CalibrationEntryStatus,
+    CalibrationImage,
+    CalibrationMeasurement,
+    CalibrationPlate,
     CCCImage,
     CCCMeasurement,
     CCCPlate,
@@ -26,21 +38,60 @@ from scanomatic.io.ccc_data import (
     get_polynomal_entry,
     load_cccs,
     save_ccc,
-    validate_polynomial_format
+    validate_polynomial_format,
 )
 from scanomatic.io.logger import get_logger
 from scanomatic.io.paths import Paths
+from scanomatic.models.fixture_models import FixturePlateModel, GrayScaleAreaModel
 
-__CCC: dict[str, Any] = {}
+__CCC: dict[str, CalibrationEntry] = {}
 _logger = get_logger("CCC")
 
-CalibrationData = namedtuple(
-    "CalibrationData", [
-        'source_values',
-        'source_value_counts',
-        'target_value',
-    ]
-)
+class CalibrationData(NamedTuple):
+    source_values: Sequence[Sequence[float]]
+    source_value_counts: Sequence[Sequence[int]]
+    target_value: np.ndarray | Sequence[float]
+
+
+class ColonyData(TypedDict):
+    source_values: Sequence[Sequence[float]]
+    source_value_counts: Sequence[Sequence[int]]
+    target_values: list[float]
+    min_source_values: float
+    max_source_values: float
+    max_source_counts: int
+
+
+class PolynomialResult(TypedDict):
+    validation: str | CalibrationValidation
+    polynomial_coefficients: NotRequired[list[float]]
+    measured_sizes: NotRequired[list[float]]
+    calculated_sizes: NotRequired[list[float]]
+    correlation: NotRequired[dict[str, float]]
+    colonies: NotRequired[ColonyData]
+
+
+class SavableImage(Protocol):
+    def save(self, path: str, /) -> object: ...
+
+
+class SliceBounds(Protocol):
+    @property
+    def x1(self) -> float: ...
+    @property
+    def x2(self) -> float: ...
+    @property
+    def y1(self) -> float: ...
+    @property
+    def y2(self) -> float: ...
+
+
+class ColonySum(Protocol):
+    def __call__(self, data: CalibrationData, /, *guess: float) -> tuple[float, ...]: ...
+
+
+_Args = ParamSpec("_Args")
+_Result = TypeVar("_Result")
 
 
 class ActivationError(Exception):
@@ -58,8 +109,8 @@ class CalibrationValidation(Enum):
     BadData = 4
 
 
-def _ccc_edit_validator(identifier, **kwargs) -> bool:
-    if identifier in __CCC:
+def _ccc_edit_validator(identifier: object, **kwargs: object) -> bool:
+    if isinstance(identifier, str) and identifier in __CCC:
         ccc = __CCC[identifier]
 
         if (
@@ -94,28 +145,30 @@ def _ccc_edit_validator(identifier, **kwargs) -> bool:
     return False
 
 
-def _validate_ccc_edit_request(f):
-    def wrapped(identifier, *args, **kwargs):
-        if _ccc_edit_validator(identifier, **kwargs):
-            del kwargs["access_token"]
-            return f(identifier, *args, **kwargs)
+def _validate_ccc_edit_request(f: Callable[_Args, _Result]) -> Callable[_Args, _Result | None]:
+    @wraps(f)
+    def wrapped(*args: _Args.args, **kwargs: _Args.kwargs) -> _Result | None:
+        identifier = args[0] if args else kwargs.get("identifier")
+        if _ccc_edit_validator(identifier, access_token=kwargs.get("access_token")):
+            return f(*args, **kwargs)
+        return None
 
     return wrapped
 
 
 @_validate_ccc_edit_request
-def is_valid_edit_request(identifier) -> bool:
+def is_valid_edit_request(identifier: str, *, access_token: object = None) -> bool:
     return True
 
 
-def get_empty_ccc(species, reference):
+def get_empty_ccc(species: str, reference: str) -> CalibrationEntry | None:
     ccc_id = _get_ccc_identifier(species, reference)
     if ccc_id is None:
         return None
     return get_empty_ccc_entry(ccc_id, species, reference)
 
 
-def _get_ccc_identifier(species, reference):
+def _get_ccc_identifier(species: str, reference: str) -> str | None:
     if not species or not reference:
         return None
 
@@ -136,24 +189,22 @@ def _get_ccc_identifier(species, reference):
     return candidate
 
 
-def _insert_default_ccc():
-    ccc = get_empty_ccc(
+def _insert_default_ccc() -> None:
+    ccc = get_empty_ccc_entry(
+        'default',
         species='S. cerevisiae',
         reference='Zackrisson et. al. 2016',
     )
-    ccc[CellCountCalibration.identifier] = 'default'
-    ccc[CellCountCalibration.polynomial] = {
-        CCCPolynomial.coefficients:
-            (3.379796310880545e-05, 0., 0., 0., 48.99061427688507, 0.),
-        CCCPolynomial.power: 5,
-    }
+    ccc[CellCountCalibration.polynomial] = get_polynomal_entry(
+        5, (3.379796310880545e-05, 0., 0., 0., 48.99061427688507, 0.),
+    )
     ccc[CellCountCalibration.edit_access_token] = None
     ccc[CellCountCalibration.status] = CalibrationEntryStatus.Active
 
     __CCC[ccc[CellCountCalibration.identifier]] = ccc
 
 
-def reload_cccs():
+def reload_cccs() -> None:
 
     __CCC.clear()
     _insert_default_ccc()
@@ -169,22 +220,25 @@ def reload_cccs():
             __CCC[ccc[CellCountCalibration.identifier]] = ccc
 
 
-def get_active_cccs():
+def get_active_cccs() -> dict[str, CalibrationEntry]:
     return {
         identifier: ccc for identifier, ccc in __CCC.items()
         if ccc[CellCountCalibration.status] == CalibrationEntryStatus.Active
     }
 
 
-def get_polynomial_coefficients_from_ccc(identifier):
+def get_polynomial_coefficients_from_ccc(identifier: str | None) -> Sequence[float]:
+    if identifier is None:
+        raise KeyError(identifier)
     ccc = __CCC[identifier]
-    if ccc[CellCountCalibration.status] != CalibrationEntryStatus.Active:
+    polynomial = ccc[CellCountCalibration.polynomial]
+    if polynomial is None or ccc[CellCountCalibration.status] != CalibrationEntryStatus.Active:
         raise KeyError
 
-    return ccc[CellCountCalibration.polynomial][CCCPolynomial.coefficients]
+    return polynomial[CCCPolynomial.coefficients]
 
 
-def get_under_construction_cccs():
+def get_under_construction_cccs() -> dict[str, CalibrationEntry]:
     return {
         identifier: ccc for identifier, ccc in __CCC.items()
         if ccc[CellCountCalibration.status]
@@ -192,7 +246,7 @@ def get_under_construction_cccs():
     }
 
 
-def add_ccc(ccc) -> bool:
+def add_ccc(ccc: CalibrationEntry) -> bool:
 
     if (
         ccc[CellCountCalibration.identifier]
@@ -211,7 +265,7 @@ def add_ccc(ccc) -> bool:
         return False
 
 
-def has_valid_polynomial(ccc) -> bool:
+def has_valid_polynomial(ccc: CalibrationEntry) -> bool:
     poly = ccc[CellCountCalibration.polynomial]
     try:
         validate_polynomial_format(poly)
@@ -223,7 +277,7 @@ def has_valid_polynomial(ccc) -> bool:
 
 
 @_validate_ccc_edit_request
-def activate_ccc(identifier) -> bool:
+def activate_ccc(identifier: str, *, access_token: object = None) -> bool:
     ccc = __CCC[identifier]
     try:
         has_valid_polynomial(ccc)
@@ -236,14 +290,14 @@ def activate_ccc(identifier) -> bool:
 
 
 @_validate_ccc_edit_request
-def delete_ccc(identifier) -> bool:
+def delete_ccc(identifier: str, *, access_token: object = None) -> bool:
     ccc = __CCC[identifier]
     ccc[CellCountCalibration.status] = CalibrationEntryStatus.Deleted
     ccc[CellCountCalibration.edit_access_token] = uuid1().hex
     return save_ccc_to_disk(ccc)
 
 
-def save_ccc_to_disk(ccc) -> bool:
+def save_ccc_to_disk(ccc: CalibrationEntry) -> bool:
     if ccc[CellCountCalibration.identifier] in __CCC:
         return save_ccc(ccc)
     else:
@@ -253,7 +307,9 @@ def save_ccc_to_disk(ccc) -> bool:
 
 
 @_validate_ccc_edit_request
-def add_image_to_ccc(identifier, image):
+def add_image_to_ccc(
+    identifier: str, image: SavableImage, *, access_token: object = None
+) -> str | Literal[False]:
     ccc = __CCC[identifier]
     im_json = get_empty_image_entry(ccc)
     im_identifier = im_json[CCCImage.identifier]
@@ -266,7 +322,7 @@ def add_image_to_ccc(identifier, image):
     return im_identifier
 
 
-def get_image_identifiers_in_ccc(identifier):
+def get_image_identifiers_in_ccc(identifier: str) -> list[str] | Literal[False]:
     if identifier in __CCC:
         ccc = __CCC[identifier]
         return [
@@ -277,11 +333,15 @@ def get_image_identifiers_in_ccc(identifier):
 
 
 @_validate_ccc_edit_request
-def set_image_info(identifier, image_identifier, **kwargs) -> bool:
+def set_image_info(
+    identifier: str, image_identifier: str, *, access_token: object = None, **kwargs: object
+) -> bool:
     ccc = __CCC[identifier]
     im_json = get_image_json_from_ccc(identifier, image_identifier)
 
     for key in kwargs:
+        if im_json is None:
+            return False
         try:
             im_json[CCCImage[key]] = kwargs[key]
         except (KeyError, TypeError):
@@ -293,26 +353,30 @@ def set_image_info(identifier, image_identifier, **kwargs) -> bool:
 
 @_validate_ccc_edit_request
 def set_plate_grid_info(
-    identifier,
-    image_identifier,
-    plate,
-    grid_shape=None,
-    grid_cell_size=None,
-    **kwargs
+    identifier: str,
+    image_identifier: str,
+    plate: int,
+    grid_shape: Sequence[int] | None = None,
+    grid_cell_size: Sequence[float] | None = None,
+    *,
+    access_token: object = None,
+    **kwargs: object,
 ) -> bool:
 
     ccc = __CCC[identifier]
     im_json = get_image_json_from_ccc(identifier, image_identifier)
+    if im_json is None:
+        return False
     if plate in im_json[CCCImage.plates]:
         plate_json = im_json[CCCImage.plates][plate]
         if plate_json[CCCPlate.compressed_ccc_data]:
             return False
     else:
-        plate_json = {
+        plate_json = CalibrationPlate({
             CCCPlate.grid_cell_size: None,
             CCCPlate.grid_shape: None,
             CCCPlate.compressed_ccc_data: {},
-        }
+        })
         im_json[CCCImage.plates][plate] = plate_json
 
     plate_json[CCCPlate.grid_cell_size] = grid_cell_size
@@ -321,7 +385,7 @@ def set_plate_grid_info(
     return save_ccc_to_disk(ccc)
 
 
-def get_image_json_from_ccc(identifier, image_identifier):
+def get_image_json_from_ccc(identifier: str, image_identifier: str) -> CalibrationImage | None:
     if identifier in __CCC:
         ccc = __CCC[identifier]
         for im_json in ccc[CellCountCalibration.images]:
@@ -332,10 +396,12 @@ def get_image_json_from_ccc(identifier, image_identifier):
 
 @_validate_ccc_edit_request
 def save_image_slices(
-    identifier,
-    image_identifier,
-    grayscale_slice=None,
-    plate_slices=None,
+    identifier: str,
+    image_identifier: str,
+    grayscale_slice: GrayScaleAreaModel | None = None,
+    plate_slices: Sequence[FixturePlateModel] | None = None,
+    *,
+    access_token: object = None,
 ) -> bool:
 
     im = load_image_to_numpy(
@@ -365,14 +431,14 @@ def save_image_slices(
     return True
 
 
-def _get_im_slice(im: np.ndarray, model) -> np.ndarray:
+def _get_im_slice(im: np.ndarray, model: SliceBounds) -> np.ndarray:
     return im[
         int(np.floor(model.y1)): int(np.ceil(model.y2)),
         int(np.floor(model.x1)): int(np.ceil(model.x2))
     ]
 
 
-def get_grayscale_slice(identifier, image_identifier):
+def get_grayscale_slice(identifier: str, image_identifier: str) -> np.ndarray | None:
     try:
         return np.load(Paths().ccc_image_gs_slice_pattern.format(
             identifier,
@@ -383,10 +449,10 @@ def get_grayscale_slice(identifier, image_identifier):
 
 
 def get_plate_slice(
-    identifier,
-    image_identifier,
-    id_plate,
-    gs_transformed=False,
+    identifier: str,
+    image_identifier: str,
+    id_plate: int,
+    gs_transformed: bool = False,
 ) -> Optional[np.ndarray]:
 
     if gs_transformed:
@@ -432,7 +498,9 @@ def get_plate_slice(
 
 
 @_validate_ccc_edit_request
-def transform_plate_slice(identifier, image_identifier, plate_id) -> bool:
+def transform_plate_slice(
+    identifier: str, image_identifier: str, plate_id: int, *, access_token: object = None
+) -> bool:
     im_json = get_image_json_from_ccc(identifier, image_identifier)
     if not im_json:
         _logger.error(
@@ -441,6 +509,8 @@ def transform_plate_slice(identifier, image_identifier, plate_id) -> bool:
                 image_identifier,
             ),
         )
+
+        return False
 
     plate = get_plate_slice(
         identifier,
@@ -496,15 +566,17 @@ def transform_plate_slice(identifier, image_identifier, plate_id) -> bool:
 
 @_validate_ccc_edit_request
 def set_colony_compressed_data(
-    identifier,
-    image_identifier,
-    plate_id,
-    x,
-    y,
-    cell_count,
-    image,
-    blob_filter,
-    background_filter,
+    identifier: str,
+    image_identifier: str,
+    plate_id: int,
+    x: int,
+    y: int,
+    cell_count: int,
+    image: np.ndarray,
+    blob_filter: np.ndarray,
+    background_filter: np.ndarray,
+    *,
+    access_token: object = None,
 ) -> bool:
 
     ccc = __CCC[identifier]
@@ -530,18 +602,20 @@ def set_colony_compressed_data(
         return False
 
     image_data = get_image_json_from_ccc(identifier, image_identifier)
+    if image_data is None:
+        return False
     plate = image_data[CCCImage.plates][plate_id]
 
-    plate[CCCPlate.compressed_ccc_data][(x, y)] = {
+    plate[CCCPlate.compressed_ccc_data][(x, y)] = CalibrationMeasurement({
         CCCMeasurement.source_value_counts: counts,
         CCCMeasurement.source_values: values,
         CCCMeasurement.cell_count: cell_count,
-    }
+    })
 
     return save_ccc_to_disk(ccc)
 
 
-def calculate_sizes(data, poly) -> list[float]:
+def calculate_sizes(data: CalibrationData, poly: np.poly1d) -> list[float]:
     """Get summed population size using a CCC.
 
     Use pixel darkening -> Cell Count Per pixel (CCC polynomial)
@@ -580,7 +654,7 @@ def validate_polynomial(
     return CalibrationValidation.OK
 
 
-def _collect_all_included_data(ccc) -> CalibrationData:
+def _collect_all_included_data(ccc: CalibrationEntry) -> CalibrationData:
     source_values = []
     source_value_counts = []
     target_value = []
@@ -618,10 +692,10 @@ def _collect_all_included_data(ccc) -> CalibrationData:
     )
 
 
-def get_calibration_optimization_function(degree: int = 5) -> Callable:
+def get_calibration_optimization_function(degree: int = 5) -> ColonySum:
     coeffs = np.zeros((degree + 1,), float)
 
-    def poly(data_store, *guess):
+    def poly(data_store: CalibrationData, *guess: float) -> tuple[float, ...]:
         coeffs[:-1] = np.exp(guess)
         return tuple(
             (np.polyval(coeffs, values) * counts).sum()
@@ -632,19 +706,17 @@ def get_calibration_optimization_function(degree: int = 5) -> Callable:
 
 
 def get_calibration_polynomial_residuals(
-    guess,
-    colony_sum_function: Callable,
-    data_store
+    guess: Sequence[float] | np.ndarray, colony_sum_function: ColonySum, data_store: CalibrationData
 ) -> np.ndarray:
-    return data_store.target_value - colony_sum_function(data_store, *guess)
+    return np.asarray(data_store.target_value) - colony_sum_function(data_store, *guess)
 
 
-def get_calibration_polynomial(coefficients_array):
+def get_calibration_polynomial(coefficients_array: Sequence[float] | np.ndarray) -> np.poly1d:
     return np.poly1d(coefficients_array)
 
 
 def poly_as_text(poly: np.ndarray) -> str:
-    def coeffs():
+    def coeffs() -> Iterator[str]:
         for i, coeff in enumerate(poly[::-1]):
             if (coeff != 0):
                 yield "{0:.2E} x^{1}".format(coeff, i)
@@ -652,7 +724,7 @@ def poly_as_text(poly: np.ndarray) -> str:
     return "y = {0}".format(" + ".join(coeffs()))
 
 
-def calculate_polynomial(data_store, degree: int = 5) -> np.ndarray:
+def calculate_polynomial(data_store: CalibrationData, degree: int = 5) -> np.ndarray:
     fit_function = get_calibration_optimization_function(degree)
 
     p0 = np.zeros((degree,), float)
@@ -686,7 +758,9 @@ def calculate_polynomial(data_store, degree: int = 5) -> np.ndarray:
     return poly_vals
 
 
-def _get_all_grid_shapes(ccc):
+def _get_all_grid_shapes(
+    ccc: CalibrationEntry,
+) -> tuple[list[Sequence[int]], list[dict[tuple[int, int], CalibrationMeasurement]]]:
     plates = []
     cells = []
 
@@ -701,7 +775,9 @@ def _get_all_grid_shapes(ccc):
 
 
 @_validate_ccc_edit_request
-def construct_polynomial(identifier, power) -> Union[bool, dict[str, Any]]:
+def construct_polynomial(
+    identifier: str, power: int, *, access_token: object = None
+) -> PolynomialResult | Literal[False]:
     ccc = __CCC[identifier]
     data_store = _collect_all_included_data(ccc)
     try:
@@ -743,7 +819,7 @@ def construct_polynomial(identifier, power) -> Union[bool, dict[str, Any]]:
 
     return {
         'polynomial_coefficients': poly_coeffs,
-        'measured_sizes': data_store.target_value.tolist(),
+        'measured_sizes': np.asarray(data_store.target_value).tolist(),
         'calculated_sizes': calculated_sizes,
         'validation': validation.name,
         'correlation': {
@@ -755,7 +831,7 @@ def construct_polynomial(identifier, power) -> Union[bool, dict[str, Any]]:
     }
 
 
-def get_all_colony_data(identifier) -> dict[str, Any]:
+def get_all_colony_data(identifier: str) -> ColonyData:
     ccc = __CCC[identifier]
     data_store = _collect_all_included_data(ccc)
     if data_store.source_values:
@@ -773,7 +849,7 @@ def get_all_colony_data(identifier) -> dict[str, Any]:
     return {
         'source_values': data_store.source_values,
         'source_value_counts': data_store.source_value_counts,
-        'target_values': data_store.target_value.tolist(),
+        'target_values': np.asarray(data_store.target_value).tolist(),
         'min_source_values': min_values,
         'max_source_values': max_values,
         'max_source_counts': max_counts,

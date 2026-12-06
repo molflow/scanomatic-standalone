@@ -1,36 +1,30 @@
 import os
 from enum import Enum
-from typing import Any
 
 import pytest
 
 from scanomatic.generics.model import Model
 from scanomatic.io.jsonizer import dumps
-from scanomatic.models.analysis_model import (
-    AnalysisModelFields,
-    GridModelFields
-)
+from scanomatic.models.analysis_model import AnalysisModelFields, GridModelFields
 from scanomatic.models.factories.analysis_factories import (
     AnalysisModelFactory,
-    GridModelFactory
+    GridModelFactory,
 )
 from scanomatic.models.factories.fixture_factories import (
     FixtureFactory,
     FixturePlateFactory,
-    GrayScaleAreaModelFactory
+    GrayScaleAreaModelFactory,
 )
 from scanomatic.models.factories.rpc_job_factory import RPC_Job_Model_Factory
 from scanomatic.models.factories.scanning_factory import ScanningModelFactory
-from scanomatic.models.factories.settings_factories import (
-    ApplicationSettingsFactory
-)
+from scanomatic.models.factories.settings_factories import ApplicationSettingsFactory
 from scanomatic.models.fixture_models import FixtureModelFields
 from scanomatic.models.rpc_job_models import RPCjobModelFields
 from scanomatic.models.validators.validate import (
     get_invalid,
     get_invalid_as_text,
     get_invalid_names,
-    validate
+    validate,
 )
 
 
@@ -107,7 +101,7 @@ from scanomatic.models.validators.validate import (
         True,
     ),
 ))
-def test_validate(model: Model, updates: dict[str, Any], expect: bool):
+def test_validate(model: Model, updates: dict[str, object], expect: bool) -> None:
     for field, value in updates.items():
         setattr(model, field, value)
     assert validate(model) is expect, (
@@ -167,20 +161,20 @@ def test_validate(model: Model, updates: dict[str, Any], expect: bool):
         set(),
     ),
 ))
-def test_get_invalid(model: Model, updates: dict[str, Any], expect: set[Enum]):
+def test_get_invalid(model: Model, updates: dict[str, object], expect: set[Enum]) -> None:
     for field, value in updates.items():
         setattr(model, field, value)
     assert set(get_invalid(model)) == expect
 
 
-def test_get_invalid_names():
+def test_get_invalid_names() -> None:
     assert list(get_invalid_names(FixtureFactory.create(
         grayscale=AnalysisModelFactory.create(),
     ))) == ["grayscale"]
 
 
-def test_get_invalid_as_text():
+def test_get_invalid_as_text() -> None:
     m = GridModelFactory.create()
-    m.use_utso = 5  # type: ignore
+    m["use_utso"] = 5
     m.manual_threshold = -10
     assert get_invalid_as_text(m) == "manual_threshold: '-10', use_utso: '5'"

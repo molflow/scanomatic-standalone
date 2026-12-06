@@ -30,11 +30,11 @@ class SegmentationModel(model.Model):
         d2yd2t_signs: Optional[numpy.ndarray] = None,
         phases: Optional[numpy.ndarray] = None,
         offset: int = 0,
-        log2_curve=None,
+        log2_curve: numpy.ndarray | None = None,
         times: Optional[numpy.ndarray] = None,
         plate: Optional[int] = None,
         pos: Optional[tuple[int, int]] = None,
-    ):
+    ) -> None:
 
         self.log2_curve: Optional[numpy.ndarray] = log2_curve
         self.times: Optional[numpy.ndarray] = times

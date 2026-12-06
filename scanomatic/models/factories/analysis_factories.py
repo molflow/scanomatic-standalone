@@ -1,18 +1,16 @@
 import os
-from typing import Mapping, Optional, cast
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
+from typing import Mapping, Optional
 
 import scanomatic.models.analysis_model as analysis_model
-from scanomatic.data_processing.calibration import (
-    get_polynomial_coefficients_from_ccc
-)
+from scanomatic.data_processing.calibration import get_polynomial_coefficients_from_ccc
 from scanomatic.generics.abstract_model_factory import (
     AbstractModelFactory,
     email_serializer,
 )
 
 
-class GridModelFactory(AbstractModelFactory):
+class GridModelFactory(AbstractModelFactory[analysis_model.GridModel]):
     MODEL = analysis_model.GridModel
     STORE_SECTION_SERIALIZERS = {
         'use_utso': bool,
@@ -23,12 +21,8 @@ class GridModelFactory(AbstractModelFactory):
         "grid": (tuple, tuple, float)
     }
 
-    @classmethod
-    def create(cls, **settings) -> analysis_model.GridModel:
-        return cast(analysis_model.GridModel, super().create(**settings))
 
-
-class AnalysisModelFactory(AbstractModelFactory):
+class AnalysisModelFactory(AbstractModelFactory[analysis_model.AnalysisModel]):
     MODEL = analysis_model.AnalysisModel
     _SUB_FACTORIES = {
         analysis_model.GridModel: GridModelFactory
@@ -57,23 +51,22 @@ class AnalysisModelFactory(AbstractModelFactory):
     }
 
     @classmethod
-    def create(cls, **settings) -> analysis_model.AnalysisModel:
+    def create(cls, **settings: object) -> analysis_model.AnalysisModel:
         if (
             not settings.get('cell_count_calibration_id', None)
             and not settings.get('cell_count_calibration', None)
         ):
             settings['cell_count_calibration_id'] = 'default'
 
-        if (not settings.get('cell_count_calibration', None)):
-            settings['cell_count_calibration'] = (
-                get_polynomial_coefficients_from_ccc(
-                    settings['cell_count_calibration_id'],
-                )
-            )
-        return cast(analysis_model.AnalysisModel, super().create(**settings))
+        if not settings.get('cell_count_calibration'):
+            identifier = settings['cell_count_calibration_id']
+            if not isinstance(identifier, str):
+                raise KeyError(identifier)
+            settings['cell_count_calibration'] = get_polynomial_coefficients_from_ccc(identifier)
+        return super().create(**settings)
 
     @classmethod
-    def set_absolute_paths(cls, model: analysis_model.AnalysisModel):
+    def set_absolute_paths(cls, model: analysis_model.AnalysisModel) -> None:
         base_path = os.path.abspath(os.path.dirname(model.compilation))
         model.compile_instructions = cls._get_absolute_path(
             model.compile_instructions,
@@ -91,7 +84,7 @@ class AnalysisModelFactory(AbstractModelFactory):
         return path
 
     @classmethod
-    def all_keys_valid(cls, keys):
+    def all_keys_valid(cls, keys: Iterable[object]) -> bool:
         # Remove outdated but allowed
         keys = tuple(key for key in keys if key != 'xml_model')
 
@@ -120,7 +113,7 @@ class AnalysisModelFactory(AbstractModelFactory):
                     pass
 
 
-class AnalysisFeaturesFactory(AbstractModelFactory):
+class AnalysisFeaturesFactory(AbstractModelFactory[analysis_model.AnalysisFeatures]):
     MODEL = analysis_model.AnalysisFeatures
     STORE_SECTION_SERIALIZERS = {
         "index": object,
@@ -131,17 +124,16 @@ class AnalysisFeaturesFactory(AbstractModelFactory):
     @classmethod
     def create(
         cls,
-        children=None,
-        data_type=None,
-        **settings,
-    ) -> analysis_model.AnalysisFeatures:
-        return cast(
-            analysis_model.AnalysisFeatures,
-            super().create(**settings),
-        )
+        children: object = None,
+        data_type: object = None,
+        *,
+        data: analysis_model.FeatureData | None = None,
+        **settings: object,
+    ) -> analysis_model.AnalysisFeatures[analysis_model.FeatureData]:
+        return super().create(data=data, **settings)
 
     @classmethod
-    def deep_to_dict(cls, model_or_data):
+    def deep_to_dict(cls, model_or_data: object) -> object:
         if isinstance(model_or_data, cls.MODEL):
             return {
                 k: cls.deep_to_dict(model_or_data[k]) for k in
@@ -149,9 +141,9 @@ class AnalysisFeaturesFactory(AbstractModelFactory):
             }
         elif isinstance(model_or_data, Mapping):
             return {
-                k: cls.deep_to_dict(model_or_data[k]) for k in model_or_data
+                k: cls.deep_to_dict(value) for k, value in model_or_data.items()
             }
-        elif isinstance(model_or_data, Sequence):
+        elif isinstance(model_or_data, Sequence) and not isinstance(model_or_data, (str, bytes)):
             return [cls.deep_to_dict(v) for v in model_or_data]
         else:
             return model_or_data

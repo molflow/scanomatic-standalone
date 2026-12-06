@@ -1,11 +1,12 @@
 from selenium.webdriver.common.by import By
+from selenium.webdriver.remote.webdriver import WebDriver
 from selenium.webdriver.support import expected_conditions
 from selenium.webdriver.support.ui import Select, WebDriverWait
 
-from tests.system.http import wait_for_json
+from tests.system.http import AnalysisInstructions, wait_for_json
 
 
-def test_post_analysis_job_request(scanomatic, browser):
+def test_post_analysis_job_request(scanomatic: str, browser: WebDriver) -> None:
     browser.get(scanomatic + '/analysis')
     wait = WebDriverWait(browser, 10)
     compilation = 'proj1/proj1.project.compilation'
@@ -26,13 +27,14 @@ def test_post_analysis_job_request(scanomatic, browser):
     browser.find_element(By.CSS_SELECTOR, 'label[for=chain-analysis-request]').click()
     browser.find_element(By.ID, 'submit-button').click()
 
-    instructions = wait_for_json(
+    payload = wait_for_json(
         f'{scanomatic}/api/analysis/instructions/proj1/{output}',
         lambda payload: bool(payload.get('instructions')),
         timeout=45,
-    )['instructions']
-    assert instructions['compilation'].endswith('/' + compilation)
-    assert instructions['ccc'] == 'TESTUMz'
+    )
+    instructions = AnalysisInstructions.model_validate(payload["instructions"])
+    assert instructions.compilation.endswith('/' + compilation)
+    assert instructions.ccc == 'TESTUMz'
 
     wait_for_json(
         f'{scanomatic}/api/tools/path/root/proj1/{output}/image_0_data.npy',

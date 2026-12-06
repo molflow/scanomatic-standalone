@@ -14,11 +14,9 @@ _UI_LOGGER = get_logger("Scan-o-Matic launcher")
 _SERVER_LOGGER = get_logger("Scan-o-Matic server launcher")
 
 
-def _get_proc_name(proc):
-    try:
-        return proc.name()
-    except TypeError:
-        return proc.name
+def _get_proc_name(proc: psutil.Process) -> str:
+    name = proc.name
+    return name() if callable(name) else name
 
 
 def scan_o_matic_main() -> None:

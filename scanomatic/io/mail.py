@@ -37,7 +37,7 @@ def ip_is_local(ip: str) -> bool:
     return False
 
 
-def get_my_ip():
+def get_my_ip() -> str | None:
     def get_ip_from_socket(sock: socket.socket) -> str:
         sock.connect(('8.8.8.8', 80))
         ip = sock.getsockname()[0]
@@ -67,11 +67,11 @@ def get_my_ip():
 
 
 def get_server(
-    host=None,
-    smtp_port=0,
-    tls=False,
-    login=None,
-    password=None,
+    host: str | None = None,
+    smtp_port: int = 0,
+    tls: bool = False,
+    login: str | None = None,
+    password: str | None = None,
 ) -> Optional[smtplib.SMTP]:
     if host:
         if tls and smtp_port == 0:
@@ -95,6 +95,9 @@ def get_server(
         server.ehlo()
 
     if login:
+        if password is None:
+            server.close()
+            return None
         server.login(login, password)
     else:
         try:
@@ -178,12 +181,13 @@ def mail(
 
 def get_host_name() -> Optional[str]:
     try:
-        return socket.gethostbyaddr(get_my_ip())[0]
+        ip = get_my_ip()
+        return socket.gethostbyaddr(ip)[0] if ip else None
     except (IndexError, socket.herror):
         return None
 
 
-def get_default_email(username="no-reply---scan-o-matic") -> str:
+def get_default_email(username: str = "no-reply---scan-o-matic") -> str:
 
     hostname = get_host_name()
     if not hostname:

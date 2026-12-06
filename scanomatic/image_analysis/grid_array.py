@@ -1,21 +1,26 @@
+from __future__ import annotations
+
 import os
-from typing import Optional, Union
 from collections.abc import Sequence
+from threading import Semaphore
+from typing import Protocol
 
 import numpy as np
-from scanomatic.io.logger import get_logger
 
 import scanomatic.io.paths as paths
 from scanomatic.image_analysis.grayscale import get_grayscale
+from scanomatic.io.logger import get_logger
 from scanomatic.io.pickler import safe_load
-from scanomatic.models.analysis_model import IMAGE_ROTATIONS
-from scanomatic.models.compile_project_model import CompileImageAnalysisModel
-from scanomatic.models.factories.analysis_factories import (
-    AnalysisFeaturesFactory
+from scanomatic.models.analysis_model import (
+    IMAGE_ROTATIONS,
+    AnalysisFeatures,
+    AnalysisModel,
 )
+from scanomatic.models.compile_project_model import CompileImageAnalysisModel
+from scanomatic.models.factories.analysis_factories import AnalysisFeaturesFactory
 
 from . import grid, image_basics
-from .grid_cell import GridCell
+from .grid_cell import CellFeatures, GridCell
 
 
 class InvalidGridException(Exception):
@@ -24,12 +29,12 @@ class InvalidGridException(Exception):
 
 def _analyse_grid_cell(
     grid_cell: GridCell,
-    im,
-    transpose_polynomial,
-    image_index,
-    semaphore=None,
-    analysis_job_model=None
-):
+    im: np.ndarray,
+    transpose_polynomial: image_basics.Image_Transpose | None,
+    image_index: int,
+    semaphore: Semaphore | None = None,
+    analysis_job_model: AnalysisModel | None = None,
+) -> None:
     save_extra_data = grid_cell.save_extra_data
     source = _get_image_slice(im, grid_cell)
     grid_cell.source = (
@@ -83,11 +88,24 @@ def _analyse_grid_cell(
         semaphore.release()
 
 
-def _set_image_transposition(grid_cell, transpose_polynomial):
-    grid_cell.source[...] = transpose_polynomial(grid_cell.source)
+def _set_image_transposition(
+    grid_cell: GridCell, transpose_polynomial: image_basics.Image_Transpose
+) -> None:
+    source = grid_cell.source
+    if source is None:
+        raise ValueError("Cannot transpose a grid cell before loading the image")
+    source[...] = transpose_polynomial(source)
 
 
-def _get_image_slice(im, grid_cell: Optional[GridCell]):
+class CellBounds(Protocol):
+    @property
+    def xy1(self) -> Sequence[int] | np.ndarray | None: ...
+
+    @property
+    def xy2(self) -> Sequence[int] | np.ndarray | None: ...
+
+
+def _get_image_slice(im: np.ndarray | None, grid_cell: CellBounds | None) -> np.ndarray | None:
     if not grid_cell or im is None:
         return None
 
@@ -100,19 +118,17 @@ def _get_image_slice(im, grid_cell: Optional[GridCell]):
 
 
 def _create_grid_array_identifier(
-    identifier: Union[int, Sequence],
-) -> Sequence:
+    identifier: int | Sequence[int | str | None],
+) -> list[int | str | None]:
     no_image_reference = "unknown image"
     if isinstance(identifier, int):
-        identifier = [no_image_reference, identifier]
+        return [no_image_reference, identifier]
     elif len(identifier) == 1:
-        identifier = [no_image_reference, identifier[0]]
-    else:
-        identifier = [identifier[0], identifier[1]]
-    return identifier
+        return [no_image_reference, identifier[0]]
+    return [identifier[0], identifier[1]]
 
 
-def _get_grid_to_im_axis_mapping(pm, im) -> tuple[int, int]:
+def _get_grid_to_im_axis_mapping(pm: Sequence[int], im: np.ndarray) -> tuple[int, int]:
     pm_max_pos = int(max(pm) == pm[1])
     im_max_pos = int(max(im.shape) == im.shape[1])
 
@@ -132,7 +148,7 @@ class GridCellSizes:
     }
 
     @staticmethod
-    def get(item: tuple):
+    def get(item: tuple[int, int]) -> tuple[float, float] | None:
         if not isinstance(item, tuple):
             GridCellSizes._LOGGER.error(
                 "Grid formats can only be tuples {0}".format(type(item)),
@@ -140,7 +156,6 @@ class GridCellSizes:
             return None
 
         approximate_size = None
-        reverse_slice = slice(None, None, -1)
 
         for rotation in IMAGE_ROTATIONS:
             if rotation is IMAGE_ROTATIONS.Unknown:
@@ -150,10 +165,10 @@ class GridCellSizes:
                     GridCellSizes._APPROXIMATE_GRID_CELL_SIZES[item]
                 )
                 if rotation is IMAGE_ROTATIONS.Portrait:
-                    approximate_size = approximate_size[reverse_slice]
+                    approximate_size = (approximate_size[1], approximate_size[0])
                 break
             else:
-                item = item[reverse_slice]
+                item = item[1], item[0]
 
         if not approximate_size:
             GridCellSizes._LOGGER.warning(
@@ -166,7 +181,12 @@ class GridCellSizes:
 class GridArray:
     _LOGGER = get_logger("Grid Array")
 
-    def __init__(self, image_identifier, pinning, analysis_model):
+    def __init__(
+        self,
+        image_identifier: int | Sequence[int | str | None],
+        pinning: tuple[int, int],
+        analysis_model: AnalysisModel,
+    ) -> None:
         self._paths = paths.Paths()
         self._identifier = _create_grid_array_identifier(image_identifier)
         self._analysis_model = analysis_model
@@ -174,71 +194,89 @@ class GridArray:
 
         self._guess_grid_cell_size = None
         self._grid_cell_size = None
-        self._grid_cells: dict[tuple, GridCell] = {}
+        self._grid_cells: dict[tuple[int, int], GridCell] = {}
         self._grid = None
         self._valid_grid = False
         self._grid_cell_corners = None
 
+        cells: set[AnalysisFeatures[CellFeatures]] = set()
         self._features = AnalysisFeaturesFactory.create(
             index=self._identifier[-1],
             shape=tuple(pinning),
-            data=set(),
+            data=cells,
         )
         self._first_analysis = True
 
-    def __getitem__(self, item: tuple) -> GridCell:
+    def __getitem__(self, item: tuple[int, int]) -> GridCell:
         return self._grid_cells[item]
 
     @property
-    def valid_grid(self):
+    def valid_grid(self) -> bool:
         return self._valid_grid and self._grid is not None
 
     @property
-    def features(self):
+    def features(self) -> AnalysisFeatures[set[AnalysisFeatures[CellFeatures]]]:
         return self._features
 
     @property
-    def grid_cell_size(self):
+    def grid_cell_size(self) -> list[int] | None:
         return self._grid_cell_size
 
     @property
-    def grid(self):
+    def grid(self) -> list[list[list[float]]]:
         """Return grid as list with direction of the first (not zeroth)
         axis flipped to make offsetting more logical from user perspective.
         """
+        if self._grid is None:
+            raise InvalidGridException("Grid coordinates are unavailable before gridding")
         return self._grid[:, ::-1, :].tolist()
 
     @property
-    def grid_shape(self):
+    def grid_shape(self) -> tuple[int, ...]:
+        if self._grid is None:
+            raise InvalidGridException("Grid shape is unavailable before gridding")
         return self._grid.shape[1:]
 
     @property
-    def index(self):
-        return self._identifier[-1]
+    def index(self) -> int | None:
+        number = self._identifier[-1]
+        if isinstance(number, str):
+            raise ValueError(f"Expected a numeric plate index, got {number!r}")
+        return number
 
     @property
-    def image_index(self):
+    def _plate_number(self) -> int | str:
+        return self.index + 1 if self.index is not None else "unknown"
+
+    @property
+    def image_index(self) -> str | int | None:
         return self._identifier[0]
 
     @image_index.setter
-    def image_index(self, value):
+    def image_index(self, value: int) -> None:
         self._identifier[0] = value
 
     @property
     def has_grid(self) -> bool:
         return self._grid is not None
 
-    def set_grid(self, im, analysis_directory=None, offset=None, grid=None):
+    def set_grid(
+        self,
+        im: np.ndarray,
+        analysis_directory: str | None = None,
+        offset: Sequence[int] | None = None,
+        grid: str | None = None,
+    ) -> bool:
         self._LOGGER.info(
             "Setting manual re-gridding for plate "
             "{0} using offset {1} on reference grid {2}".format(
-                self.index + 1,
+                self._plate_number,
                 offset,
                 grid,
             ),
         )
 
-        if not offset:
+        if not offset or grid is None:
             return self.detect_grid(
                 im,
                 analysis_directory=analysis_directory,
@@ -246,7 +284,7 @@ class GridArray:
                 )
 
         try:
-            grid = np.load(
+            reference_grid: np.ndarray = np.load(
                 safe_load(grid),
                 allow_pickle=True,
             )
@@ -264,8 +302,8 @@ class GridArray:
         )
 
         spacings = (
-            (grid[0, 1:] - grid[0, :-1]).ravel().mean(),
-            (grid[1, :, 1:] - grid[1, :, :-1]).ravel().mean(),
+            (reference_grid[0, 1:] - reference_grid[0, :-1]).ravel().mean(),
+            (reference_grid[1, :, 1:] - reference_grid[1, :, :-1]).ravel().mean(),
         )
 
         if offset and not all(offs == 0 for offs in offset):
@@ -278,31 +316,31 @@ class GridArray:
             delta = spacings[0]
             if offs > 0:
 
-                grid[0, :-offs] = grid[0, offs:]
+                reference_grid[0, :-offs] = reference_grid[0, offs:]
                 for idx in range(-offs, 0):
-                    grid[0, idx] = grid[0, idx - 1] + delta
+                    reference_grid[0, idx] = reference_grid[0, idx - 1] + delta
 
             elif offs < 0:
 
-                grid[0, -offs:] = grid[0, :offs]
+                reference_grid[0, -offs:] = reference_grid[0, :offs]
                 for idx in range(-offs)[::-1]:
-                    grid[0, idx] = grid[0, idx + 1] - delta
+                    reference_grid[0, idx] = reference_grid[0, idx + 1] - delta
 
             offs = offset[1]
             delta = spacings[1]
             if offs > 0:
 
-                grid[1, :, :-offs] = grid[1, :, offs:]
+                reference_grid[1, :, :-offs] = reference_grid[1, :, offs:]
                 for idx in range(-offs, 0):
-                    grid[1, :, idx] = grid[1, :, idx - 1] + delta
+                    reference_grid[1, :, idx] = reference_grid[1, :, idx - 1] + delta
 
             elif offs < 0:
 
-                grid[1, :, -offs:] = grid[1, :, :offs]
+                reference_grid[1, :, -offs:] = reference_grid[1, :, :offs]
                 for idx in range(-offs)[::-1]:
-                    grid[1, :, idx] = grid[1, :, idx + 1] - delta
+                    reference_grid[1, :, idx] = reference_grid[1, :, idx + 1] - delta
 
-        self._grid = grid
+        self._grid = reference_grid
 
         if not self._is_valid_grid_shape():
 
@@ -322,23 +360,28 @@ class GridArray:
             np.save(
                 os.path.join(
                     analysis_directory,
-                    self._paths.grid_pattern.format(self.index + 1),
+                    self._paths.grid_pattern.format(self._plate_number),
                 ),
                 self._grid)
 
             np.save(
                 os.path.join(
                     analysis_directory,
-                    self._paths.grid_size_pattern.format(self.index + 1),
+                    self._paths.grid_size_pattern.format(self._plate_number),
                 ),
                 self._grid_cell_size)
         return True
 
-    def detect_grid(self, im, analysis_directory=None, grid_correction=None):
+    def detect_grid(
+        self,
+        im: np.ndarray,
+        analysis_directory: str | None = None,
+        grid_correction: Sequence[int] | None = None,
+    ) -> bool:
 
         self._LOGGER.info(
             "Detecting grid on plate {0} using grid correction {1}".format(
-                self.index + 1,
+                self._plate_number,
                 grid_correction,
             ),
         )
@@ -374,7 +417,7 @@ class GridArray:
                 np.save(error_file, im)
 
             self._LOGGER.warning(
-                "Failed to detect grid on plate {0}".format(self.index + 1),
+                "Failed to detect grid on plate {0}".format(self._plate_number),
             )
 
             return False
@@ -397,22 +440,24 @@ class GridArray:
             np.save(
                 os.path.join(
                     analysis_directory,
-                    self._paths.grid_pattern.format(self.index + 1)),
+                    self._paths.grid_pattern.format(self._plate_number)),
                 self._grid)
 
             np.save(
                 os.path.join(
                     analysis_directory,
-                    self._paths.grid_size_pattern.format(self.index + 1)),
+                    self._paths.grid_size_pattern.format(self._plate_number)),
                 self._grid_cell_size)
 
         return True
 
-    def _calculate_grid_and_get_spacings(self, im, grid_correction=None):
+    def _calculate_grid_and_get_spacings(
+        self, im: np.ndarray, grid_correction: Sequence[int] | None = None
+    ) -> tuple[float, float] | None:
 
         validate_parameters = False
         expected_spacings = self._guess_grid_cell_size
-        expected_center = tuple([s / 2.0 for s in im.shape])
+        expected_center = (im.shape[0] / 2.0, im.shape[1] / 2.0)
 
         draft_grid, _, _, _, spacings, adjusted_values = grid.get_grid(
             im,
@@ -423,7 +468,7 @@ class GridArray:
             grid_correction=grid_correction,
         )
 
-        if draft_grid is None:
+        if draft_grid is None or spacings is None:
             return None
 
         dx, dy = spacings
@@ -437,14 +482,16 @@ class GridArray:
         )
         return spacings
 
-    def _is_valid_grid_shape(self):
+    def _is_valid_grid_shape(self) -> bool:
 
-        return all((
+        return self._grid is not None and all((
             g == i for g, i in
             zip(self._grid.shape[1:], self._pinning_matrix)
         ))
 
-    def _set_grid_cell_corners(self):
+    def _set_grid_cell_corners(self) -> None:
+        if self._grid is None or self._grid_cell_size is None:
+            raise InvalidGridException("Grid and cell size are required to locate cell corners")
         self._grid_cell_corners = np.zeros(
             (2, 2, self._grid.shape[1], self._grid.shape[2]),
         )
@@ -465,11 +512,13 @@ class GridArray:
             self._grid[1] + self._grid_cell_size[1] * 0.5
         )
 
-    def _update_grid_cells(self):
+    def _update_grid_cells(self) -> None:
+        if self._grid_cell_corners is None:
+            raise InvalidGridException("Grid cell corners are unavailable before gridding")
         for grid_cell in self._grid_cells.values():
             grid_cell.set_grid_coordinates(self._grid_cell_corners)
 
-    def _init_grid_cells(self, dimension_order=(0, 1)):
+    def _init_grid_cells(self, dimension_order: tuple[int, int] = (0, 1)) -> None:
         self._pinning_matrix = (
             self._pinning_matrix[dimension_order[0]],
             self._pinning_matrix[dimension_order[1]]
@@ -480,7 +529,7 @@ class GridArray:
         self._grid = None
         self._grid_cell_size = None
         self._grid_cells.clear()
-        self._features.data.clear()
+        self._features.populated_data.clear()
 
         focus_position = (
             self._analysis_model.focus_position[0],
@@ -504,14 +553,14 @@ class GridArray:
                         self._analysis_model.cell_count_calibration,
                         save_extra_data=is_focus,
                     )
-                    self._features.data.add(grid_cell.features)
+                    self._features.populated_data.add(grid_cell.features)
                     self._grid_cells[grid_cell.position] = grid_cell
 
-    def clear_features(self):
+    def clear_features(self) -> None:
         for grid_cell in self._grid_cells.values():
             grid_cell.clear_features()
 
-    def analyse(self, im, image_model: CompileImageAnalysisModel):
+    def analyse(self, im: np.ndarray, image_model: CompileImageAnalysisModel) -> None:
         index = image_model.image.index
         self.image_index = index
         self._LOGGER.info(

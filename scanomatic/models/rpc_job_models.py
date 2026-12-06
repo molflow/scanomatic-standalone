@@ -28,7 +28,7 @@ class JOB_TYPE(CycleEnum):
         return self.get_by_int_representation(next_int_val)
 
     @classmethod
-    def get_by_int_representation(cls, value) -> "JOB_TYPE":
+    def get_by_int_representation(cls, value: float) -> "JOB_TYPE":
         for member in cls.__members__.values():
             if value == member.int_value:
                 return member
@@ -65,10 +65,10 @@ class RPCjobModel(model.Model):
         id: Optional[str] = None,
         type: JOB_TYPE = JOB_TYPE.Unknown,
         status: JOB_STATUS = JOB_STATUS.Unknown,
-        content_model=None,
+        content_model: model.Model | None = None,
         priority: int = -1,
-        pid=None
-    ):
+        pid: int | None = None,
+    ) -> None:
         self.id = id
         self.type: JOB_TYPE = type
         self.status: JOB_STATUS = status

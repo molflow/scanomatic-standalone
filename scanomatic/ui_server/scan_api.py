@@ -2,21 +2,21 @@ import os
 from glob import glob
 from itertools import chain
 
-from flask import jsonify
-from scanomatic.io.jsonizer import load_first
+from flask import Flask, Response, jsonify
 
 import scanomatic.io.sane as sane
+from scanomatic.io.jsonizer import load_first_model
 from scanomatic.io.paths import Paths
 from scanomatic.models.scanning_model import ScanningModel
 from scanomatic.ui_server.general import (
     convert_path_to_url,
     convert_url_to_path,
     get_search_results,
-    json_response
+    json_response,
 )
 
 
-def add_routes(app):
+def add_routes(app: Flask) -> None:
     """
 
     :param app: The flask webb app
@@ -27,10 +27,10 @@ def add_routes(app):
     @app.route("/api/scan/instructions", defaults={'project': ''})
     @app.route("/api/scan/instructions/", defaults={'project': ''})
     @app.route("/api/scan/instructions/<path:project>")
-    def get_scan_instructions(project=None):
+    def get_scan_instructions(project: str | None = None) -> Response:
         base_url = "/api/scan/instructions"
         path = convert_url_to_path(project)
-        model: ScanningModel = load_first(path)
+        model = load_first_model(path, ScanningModel)
 
         if model is None:
             compile_instructions = [
@@ -139,19 +139,19 @@ def add_routes(app):
             ))
 
     @app.route("/api/scan/sane/models")
-    def get_scanner_types():
+    def get_scanner_types() -> Response:
 
-        jsonify(
+        return jsonify(
             success=True,
             is_endpoint=True,
             models=sane.get_scanner_models(),
         )
 
     @app.route("/api/scan/sane/modes/<model>")
-    def get_scanner_modes(model):
+    def get_scanner_modes(model: str) -> Response:
         modes = sane.get_scanning_modes(model)
         if not modes:
-            jsonify(
+            return jsonify(
                 success=False,
                 is_endpoint=True,
                 reason=f"Scanner model '{model}' unknown",
@@ -162,7 +162,7 @@ def add_routes(app):
             sane.SCAN_MODES.TPU16: "16 bit Transparency",
             sane.SCAN_MODES.COLOR: "Reflective Color",
         }
-        jsonify(
+        return jsonify(
             success=True,
             is_endpoint=True,
             mode_values=[m.name for m in modes],

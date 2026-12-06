@@ -6,7 +6,7 @@ import requests
 from tests.system.http import HTTP_TIMEOUT, post_scan
 
 
-def project_images(scanomatic, project):
+def project_images(scanomatic: str, project: str) -> list[str]:
     response = requests.get(
         f'{scanomatic}/api/compile/image_list/root/{project}',
         timeout=HTTP_TIMEOUT,
@@ -15,14 +15,14 @@ def project_images(scanomatic, project):
     return [image['file'] for image in response.json()['images']]
 
 
-def test_upload_image(scanomatic):
+def test_upload_image(scanomatic: str) -> None:
     project = 'my/project'
     response = post_scan(scanomatic, project, b'test image', index=5, seconds=789)
     assert response.status_code == HTTPStatus.CREATED, response.text
     assert 'project_0005_789.0000.tiff' in project_images(scanomatic, project)
 
 
-def test_upload_image_unknown_project(scanomatic):
+def test_upload_image_unknown_project(scanomatic: str) -> None:
     project = 'unknown/project'
     response = post_scan(scanomatic, project, b'test image', index=5, seconds=789)
     assert response.status_code == HTTPStatus.BAD_REQUEST, response.text
@@ -33,7 +33,9 @@ def test_upload_image_unknown_project(scanomatic):
     ('digest', {'digest': '0' * 64}),
     ('image', {'content_type': 'image/png'}),
 ])
-def test_rejected_upload_leaves_no_image(scanomatic, field, overrides):
+def test_rejected_upload_leaves_no_image(
+    scanomatic: str, field: str, overrides: dict[str, str]
+) -> None:
     project = 'my/project'
     response = post_scan(
         scanomatic, project, b'test image', index=6, seconds=790, **overrides
